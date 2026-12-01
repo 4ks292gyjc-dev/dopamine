@@ -81,6 +81,12 @@ func _init() -> void:
 	for i in range(1, Logic.ZONES.size()):
 		check(Logic.ZONES[i][4] <= Logic.ZONES[i - 1][4], "ground height never rises")
 
+	# Distances read in real units: cm/m on Earth, km past the portal.
+	check(Logic.distance_text(10.0) == "50.0 cm", "10 units = 50 cm")
+	check(Logic.distance_text(30.0) == "1.50 m", "window at 1.5 m")
+	check(Logic.distance_text(Logic.PORTAL_M + 100.0) == "1,000 km", "space in km")
+	check(Logic.grouped(1234567) == "1,234,567", "thousands separators")
+
 	# Tech tree: children unlock once the parent has a level; every parent exists.
 	var levels := levels0()
 	check(Logic.unlocked("power", levels) and not Logic.unlocked("landing", levels), "root open, child locked")

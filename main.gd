@@ -474,7 +474,7 @@ func _make_chunk(c: int) -> Node3D:
 		var x := bx(m)
 		box(n, Vector3(0.03, 0.12 if m % 10 == 0 else 0.06, 0.02), Color(1, 1, 1, 1), Vector3(x, h - 0.06, FRONT + 0.01))
 		if m % 10 == 0 and m >= 0:
-			label3d(n, "%dm" % m, Vector3(x + 0.05, h - 0.3, FRONT + 0.02), 12)
+			label3d(n, Logic.distance_text(m).replace(".0 cm", "cm").replace(".00 m", "m"), Vector3(x + 0.05, h - 0.3, FRONT + 0.02), 12)
 	for o in Logic.obstacles_in(c * CHUNK, (c + 1) * CHUNK - 0.001):
 		if o[0] >= c * CHUNK and o[0] < (c + 1) * CHUNK:
 			_make_obstacle(n, o)
@@ -1123,7 +1123,7 @@ func start_aim() -> void:
 func _place_flag() -> void:
 	flag.visible = best > 0.0
 	flag.position = Vector3(bx(best), height_at(best), -0.9)
-	flag_label.text = "최고 %.1fm" % best
+	flag_label.text = "최고 " + Logic.distance_text(best)
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -1444,7 +1444,7 @@ func finish() -> void:
 	save_game()
 	state = RESULT
 	tip.text = ""
-	var line := "%.1f m   +₩%d" % [far, earned]
+	var line := "%s   +₩%d" % [Logic.distance_text(far), earned]
 	tree_title.text = "이번 판 " + line + ("   ★ 최고 기록!" if record else "")
 	result_label.text = line
 	var affordable := 0
@@ -1472,11 +1472,11 @@ func update_hud() -> void:
 		var m := Logic.meters(lead.pos.x)
 		var zi := Logic.zone_index(m)
 		var z: Array = Logic.ZONES[zi]
-		dist_label.text = "%.1f m" % m
+		dist_label.text = Logic.distance_text(m)
 		mult_label.text = "%s · 보증금 x%d" % [z[1], z[3]]
 		var lines := []
 		for b in lead.bounces.slice(-8):
-			lines.append("· %.1f m" % b)
+			lines.append("· " + Logic.distance_text(b))
 		bounce_label.text = "\n".join(lines)
 		speed_gauge.value = lead.vel.length() / (Logic.value("power", levels.power) * 1.6)
 		if m >= Logic.PORTAL_M and not portal_crossed:
@@ -1489,7 +1489,7 @@ func update_hud() -> void:
 			show_banner("%s  ·  보증금 x%d" % [z[1], z[3]])
 	elif state == AIM:
 		dist_label.text = "₩ %d" % money
-		mult_label.text = "최고 기록 %.1f m" % best
+		mult_label.text = "최고 기록 " + Logic.distance_text(best)
 		bounce_label.text = ""
 	fizz_gauge.segments = maxi(fizz_max, 1)
 	fizz_gauge.value = fizz_left if state == FLY else float(int(Logic.value("fizz", levels.fizz)))

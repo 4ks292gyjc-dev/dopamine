@@ -91,6 +91,30 @@ static func describe(id: String, lv: int) -> String:
 	return str(v)
 
 
+# Display distance. On Earth one course unit is 5 cm (a bottle cap is about 3 cm wide); past the
+# portal space is stretched and one unit is 10 km.
+const UNIT_CM := 5.0
+const SPACE_UNIT_KM := 10.0
+
+
+static func distance_text(u: float) -> String:
+	if u < PORTAL_M:
+		var cm := maxf(u, 0.0) * UNIT_CM
+		return "%.1f cm" % cm if cm < 100.0 else "%.2f m" % (cm / 100.0)
+	var km := (u - PORTAL_M) * SPACE_UNIT_KM + PORTAL_M * UNIT_CM / 100000.0
+	return "%s km" % grouped(int(round(km)))
+
+
+static func grouped(n: int) -> String:
+	var t := str(n)
+	var out := ""
+	for i in t.length():
+		if i > 0 and (t.length() - i) % 3 == 0:
+			out += ","
+		out += t[i]
+	return out
+
+
 static func zone_index(m: float) -> int:
 	var idx := 0
 	for i in ZONES.size():
