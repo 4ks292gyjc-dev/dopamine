@@ -87,6 +87,16 @@ func _init() -> void:
 	check(Logic.distance_text(Logic.PORTAL_M + 100.0) == "1,000 km", "space in km")
 	check(Logic.grouped(1234567) == "1,234,567", "thousands separators")
 
+	# Golden caps exist along the course and are deterministic.
+	var pk: Array = Logic.pickups_in(0.0, 1000.0)
+	check(pk.size() > 5 and pk == Logic.pickups_in(0.0, 1000.0), "golden caps along the course")
+	# Gacha: every roll gives a valid skin of the rolled rarity; low rolls are common, top rolls legendary.
+	check(Logic.SKINS[Logic.draw_skin(0.0, 0.0)][1] == 0, "lowest roll is common")
+	check(Logic.SKINS[Logic.draw_skin(0.999, 0.5)][1] == 3, "top roll is legendary")
+	for roll in [0.1, 0.5, 0.7, 0.95, 0.99]:
+		var k := Logic.draw_skin(roll, 0.99)
+		check(k >= 0 and k < Logic.SKINS.size(), "draw returns a skin index")
+
 	# Tech tree: children unlock once the parent has a level; every parent exists.
 	var levels := levels0()
 	check(Logic.unlocked("power", levels) and not Logic.unlocked("landing", levels), "root open, child locked")

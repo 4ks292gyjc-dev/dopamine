@@ -163,6 +163,72 @@ static func obstacles_in(m0: float, m1: float) -> Array:
 	return out
 
 
+# Golden caps floating over the course: [m, height px above the floor]. Flying through one
+# gives a skin shard. Deterministic per 25 m block, like obstacles.
+const PICKUP_BLOCK := 25.0
+const PICKUP_RADIUS := 12.0
+static var _pickup_cache := {}
+
+
+static func pickups_in(m0: float, m1: float) -> Array:
+	var out := []
+	for b in range(int(floor(m0 / PICKUP_BLOCK)), int(floor(m1 / PICKUP_BLOCK)) + 1):
+		if not _pickup_cache.has(b):
+			var rng := RandomNumberGenerator.new()
+			rng.seed = b * 7727 + 3
+			var list := []
+			if b > 0 and rng.randf() < 0.4:
+				list.append([b * PICKUP_BLOCK + rng.randf_range(3.0, PICKUP_BLOCK - 3.0), rng.randf_range(12.0, 60.0)])
+			_pickup_cache[b] = list
+		for k in _pickup_cache[b]:
+			if k[0] >= m0 and k[0] <= m1:
+				out.append(k)
+	return out
+
+
+# Skins: [name, rarity 0-3, body, top, skirt, metallic, glow colour (alpha 0 = none), rainbow]
+const RARITY := [["일반", 60.0, Color("c8c8c8")], ["희귀", 28.0, Color("5ab0ff")], ["영웅", 10.0, Color("c070ff")], ["전설", 2.0, Color("ffc040")]]
+const SKINS := [
+	["클래식 레드", 0, Color("d42a2a"), Color("f04848"), Color("8a1414"), 0.6, Color(0, 0, 0, 0), false],
+	["사이다 그린", 0, Color("2aa84a"), Color("5ad070"), Color("146a2a"), 0.6, Color(0, 0, 0, 0), false],
+	["콜라 블랙", 0, Color("2a2626"), Color("d42a2a"), Color("141010"), 0.6, Color(0, 0, 0, 0), false],
+	["오렌지 소다", 0, Color("f08a24"), Color("ffb050"), Color("a05010"), 0.6, Color(0, 0, 0, 0), false],
+	["블루 레몬", 0, Color("2a6ad4"), Color("f0e060"), Color("14388a"), 0.6, Color(0, 0, 0, 0), false],
+	["밀키 화이트", 0, Color("eeeae0"), Color("ffffff"), Color("b8b0a0"), 0.4, Color(0, 0, 0, 0), false],
+	["골드", 1, Color("e0b040"), Color("ffe080"), Color("a07820"), 1.0, Color(0, 0, 0, 0), false],
+	["실버", 1, Color("c0c4cc"), Color("eef0f4"), Color("80848c"), 1.0, Color(0, 0, 0, 0), false],
+	["로즈골드", 1, Color("e0a090"), Color("ffd0c0"), Color("a06858"), 1.0, Color(0, 0, 0, 0), false],
+	["민트 초코", 1, Color("7ad8c0"), Color("5a3a28"), Color("3a8a78"), 0.5, Color(0, 0, 0, 0), false],
+	["복숭아", 1, Color("ffb0a0"), Color("ffe0d0"), Color("d07868"), 0.4, Color(0, 0, 0, 0), false],
+	["네온 핑크", 2, Color("ff40b0"), Color("ffa0e0"), Color("a01070"), 0.3, Color("ff40b0"), false],
+	["반딧불", 2, Color("304020"), Color("d0ff60"), Color("182010"), 0.3, Color("d0ff60"), false],
+	["크리스탈", 2, Color("80e8ff"), Color("e0fbff"), Color("40a0c0"), 0.2, Color("80e8ff"), false],
+	["무지개", 3, Color.WHITE, Color.WHITE, Color.WHITE, 0.4, Color(1, 1, 1, 0.6), true],
+	["은하수", 3, Color("1a1040"), Color("a080ff"), Color("0a0820"), 0.5, Color("a080ff"), false],
+]
+const DRAW_COST := 10
+const DUPLICATE_REFUND := 3
+
+
+# Rolls one skin: rarity by weight, then a uniform pick within that rarity.
+static func draw_skin(roll_rarity: float, roll_pick: float) -> int:
+	var total := 0.0
+	for r in RARITY:
+		total += r[1]
+	var t := roll_rarity * total
+	var rarity := 0
+	for i in RARITY.size():
+		if t < RARITY[i][1]:
+			rarity = i
+			break
+		t -= RARITY[i][1]
+	var pool := []
+	for i in SKINS.size():
+		if SKINS[i][1] == rarity:
+			pool.append(i)
+	return pool[mini(int(roll_pick * pool.size()), pool.size() - 1)]
+
+
 static func new_cap(vel: Vector2) -> Dictionary:
 	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": [], "hit": {}, "blocked": false}
 

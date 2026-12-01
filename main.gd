@@ -11,6 +11,8 @@ const PORTAL_SIZE := 3.4
 const PORTAL_HOLE := Vector3(0.09, 1.51, 0.05)  # centre of the drawn oval, in portal space
 const PORTAL_AXES := Vector2(0.56, 0.93)
 const SAVE_PATH := "user://save.json"
+# Recorded object sounds (see sfx/): calm close-up clinks, a soda fizz and a cap pop.
+const SFX := ["land_a", "land_b", "land_c", "hit", "tap", "flick", "coin", "fizz", "portal", "pop", "record"]
 const S := 0.1  # logic px -> 3D metres
 const MAX_PULL := 80.0
 const COURSE_M := 20000
@@ -125,6 +127,27 @@ var result_panel := PanelContainer.new()
 var result_label := Label.new()
 var result_note := Label.new()
 var portal_mat: ShaderMaterial
+# Progression outside the run: skin shards, skins, first visits, sound.
+var shards := 0
+var owned: Array = [0]
+var skin := 0
+var zones_seen := 0
+var muted := false
+var sfx := {}
+var players: Array = []
+var last_land_sfx := 0
+var pickup_nodes := {}  # pickup metre -> node
+var collected := {}  # pickups taken this run
+var rainbow_mats: Array = []
+var gacha_screen := Control.new()
+var gacha_view := Node3D.new()
+var gacha_result := Label.new()
+var gacha_shards := Label.new()
+var gacha_grid := GridContainer.new()
+var gacha_flash := ColorRect.new()
+var title_shards := Label.new()
+var sound_button := Button.new()
+var spin_boost := 0.0
 var reset_armed := false
 var hand := TextureRect.new()
 var pause_btn: Button
@@ -195,10 +218,33 @@ class KeyRouter extends Node:
 			handler.call(e.keycode)
 
 
+func _build_audio() -> void:
+	for id in SFX:
+		sfx[id] = load("res://sfx/%s.ogg" % id)
+	for i in 12:
+		var p := AudioStreamPlayer.new()
+		p.process_mode = Node.PROCESS_MODE_ALWAYS
+		add_child(p)
+		players.append(p)
+
+
+func play(id: String, db := 0.0, pitch := 1.0) -> void:
+	if muted:
+		return
+	for p in players:
+		if not p.playing:
+			p.stream = sfx[id]
+			p.volume_db = db - 4.0
+			p.pitch_scale = pitch
+			p.play()
+			return
+
+
 func _ready() -> void:
 	for id in Logic.UPGRADES:
 		levels[id] = 0
 	load_game()
+	_build_audio()
 	_build_world()
 	_build_ui()
 	start_aim()
@@ -475,6 +521,21 @@ func _make_chunk(c: int) -> Node3D:
 		box(n, Vector3(0.03, 0.12 if m % 10 == 0 else 0.06, 0.02), Color(1, 1, 1, 1), Vector3(x, h - 0.06, FRONT + 0.01))
 		if m % 10 == 0 and m >= 0:
 			label3d(n, Logic.distance_text(m).replace(".0 cm", "cm").replace(".00 m", "m"), Vector3(x + 0.05, h - 0.3, FRONT + 0.02), 12)
+	for k in Logic.pickups_in(c * CHUNK, (c + 1) * CHUNK - 0.001):
+		if k[0] >= c * CHUNK and k[0] < (c + 1) * CHUNK:
+			var gp := Node3D.new()
+			gp.position = Vector3(bx(k[0]), height_at(k[0]) + k[1] * S, (FRONT + LANE_BACK) / 2.0)
+			var gb := make_cap_body(gp, 6)  # the gold skin
+			gb.rotation.x = PI / 2  # stands on its edge and spins, like a coin
+			gb.scale = Vector3.ONE * 1.6
+			var gl := OmniLight3D.new()
+			gl.light_color = Color("ffd060")
+			gl.light_energy = 1.2
+			gl.omni_range = 1.5
+			gp.add_child(gl)
+			gp.visible = not collected.has(k[0])
+			n.add_child(gp)
+			pickup_nodes[k[0]] = gp
 	for o in Logic.obstacles_in(c * CHUNK, (c + 1) * CHUNK - 0.001):
 		if o[0] >= c * CHUNK and o[0] < (c + 1) * CHUNK:
 			_make_obstacle(n, o)
@@ -622,21 +683,40 @@ func _make_prop(p: Node3D, zone: int, rng: RandomNumberGenerator, small: bool) -
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
 
-func make_cap_node() -> Node3D:
-	var n := Node3D.new()
+# Builds a cap body with the given skin (Logic.SKINS) under parent; returns the body node.
+func make_cap_body(parent: Node3D, skin_i: int) -> Node3D:
+	var sk: Array = Logic.SKINS[skin_i]
 	var body := Node3D.new()
 	body.name = "Body"
-	n.add_child(body)
-	var red := Color("d42a2a")
-	var b := cyl(body, 0.12, 0.06, red, Vector3.ZERO, Vector3.ZERO, 0.13, 20)
-	var m := mat(red).duplicate()
-	m.metallic = 0.6
-	m.roughness = 0.35
-	b.material_override = m
-	cyl(body, 0.095, 0.064, Color("f04848"), Vector3(0, 0.002, 0), Vector3.ZERO, -1.0, 20)
+	parent.add_child(body)
+	var glow: Color = sk[6]
+	var parts := [[0.12, 0.06, sk[2], 0.13, Vector3.ZERO], [0.095, 0.064, sk[3], -1.0, Vector3(0, 0.002, 0)]]
+	for part in parts:
+		var mi := cyl(body, part[0], part[1], part[2], part[4], Vector3.ZERO, part[3], 20)
+		var m := StandardMaterial3D.new()
+		m.albedo_color = part[2]
+		m.metallic = sk[5]
+		m.roughness = 0.3
+		if glow.a > 0.0:
+			m.emission_enabled = true
+			m.emission = glow
+			m.emission_energy_multiplier = 0.6 if part == parts[0] else 1.4
+		if sk[7]:
+			rainbow_mats.append(m)
+		mi.material_override = m
 	for i in 18:  # crimped skirt
 		var a := TAU * i / 18.0
-		box(body, Vector3(0.035, 0.05, 0.03), Color("8a1414"), Vector3(cos(a) * 0.13, -0.008, sin(a) * 0.13), Vector3(0, -a, 0))
+		var t := box(body, Vector3(0.035, 0.05, 0.03), sk[4], Vector3(cos(a) * 0.13, -0.008, sin(a) * 0.13), Vector3(0, -a, 0))
+		if sk[7]:
+			var m2 := StandardMaterial3D.new()
+			rainbow_mats.append(m2)
+			t.material_override = m2
+	return body
+
+
+func make_cap_node() -> Node3D:
+	var n := Node3D.new()
+	var body := make_cap_body(n, skin)
 	body.scale = Vector3.ONE * 1.5  # readable at a glance even when the camera pulls back
 	var shadow := MeshInstance3D.new()
 	shadow.name = "Shadow"
@@ -714,6 +794,7 @@ func button(text: String, cb: Callable, min_size := Vector2(150, 34)) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = min_size
+	b.pressed.connect(func(): play("tap"))
 	b.pressed.connect(cb)
 	return b
 
@@ -797,12 +878,13 @@ func _build_ui() -> void:
 	_build_tree(root)
 	_build_pause(root)
 	_build_title(root)
+	_build_gacha(root)
 
 
 # Shown when every cap has stopped: throw again right away, or go spend the money.
 func _build_result(root: Control) -> void:
 	result_panel.add_theme_stylebox_override("panel", panel_style(Color("f0c860")))
-	anchor(result_panel, 0.5, 0.5, 0.5, 0.5, -150, -62, 150, 62)
+	anchor(result_panel, 0.5, 0.5, 0.5, 0.5, -180, -62, 180, 62)
 	result_panel.visible = false
 	root.add_child(result_panel)
 	var box := VBoxContainer.new()
@@ -906,7 +988,7 @@ func _build_pause(root: Control) -> void:
 	pause_screen.add_child(full(dim))
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", panel_style(Color("8fa0e0")))
-	anchor(panel, 0.5, 0.5, 0.5, 0.5, -110, -100, 110, 100)
+	anchor(panel, 0.5, 0.5, 0.5, 0.5, -110, -130, 110, 130)
 	pause_screen.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
@@ -918,6 +1000,8 @@ func _build_pause(root: Control) -> void:
 	title.add_theme_font_size_override("font_size", 24)
 	box.add_child(title)
 	box.add_child(button("계속하기", toggle_pause))
+	box.add_child(button("홈으로", go_home))
+	box.add_child(button("소리 켜기/끄기", toggle_sound))
 	if not OS.has_feature("mobile"):
 		box.add_child(button("전체화면 (F11)", toggle_fullscreen))
 	reset_button.custom_minimum_size = Vector2(150, 34)
@@ -953,6 +1037,197 @@ func _build_title(root: Control) -> void:
 		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		anchor(l, 0, 0.5, 1, 0.5, 0, [-90, -6, 60][i], 0, [-10, 24, 80][i])
 		title_screen.add_child(l)
+	var corner := safe_area(title_screen)
+	var gacha_btn := button("스킨 뽑기", open_gacha, Vector2(150, 40))
+	gacha_btn.add_theme_font_size_override("font_size", 16)
+	anchor(gacha_btn, 1, 1, 1, 1, -170, -60, -16, -18)
+	corner.add_child(gacha_btn)
+	anchor(title_shards, 1, 1, 1, 1, -170, -82, -16, -64)
+	title_shards.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title_shards.add_theme_color_override("font_color", Color("ffd060"))
+	corner.add_child(title_shards)
+	anchor(sound_button, 1, 0, 1, 0, -96, 10, -16, 40)
+	sound_button.pressed.connect(toggle_sound)
+	corner.add_child(sound_button)
+	_refresh_sound_button()
+
+
+func _refresh_sound_button() -> void:
+	sound_button.text = "소리 끔" if muted else "소리 켬"
+	title_shards.text = "황금 조각 %d개" % shards
+
+
+func toggle_sound() -> void:
+	muted = not muted
+	_refresh_sound_button()
+	play("tap")
+	save_game()
+
+
+func go_home() -> void:
+	if get_tree().paused:
+		toggle_pause()
+	start_aim()
+	title_screen.show()
+	_refresh_sound_button()
+	update_hud()
+
+
+# ---------- skin gacha ----------
+
+func _build_gacha(root: Control) -> void:
+	full(gacha_screen).visible = false
+	root.add_child(gacha_screen)
+	var bg := ColorRect.new()
+	bg.color = Color("161034")
+	gacha_screen.add_child(full(bg))
+	var area := safe_area(gacha_screen)
+	area.mouse_filter = Control.MOUSE_FILTER_PASS
+	var title := Label.new()
+	title.text = "스킨 뽑기"
+	title.add_theme_font_size_override("font_size", 24)
+	anchor(title, 0, 0, 0, 0, 16, 8)
+	area.add_child(title)
+	anchor(gacha_shards, 1, 0, 1, 0, -260, 14, -16, 32)
+	gacha_shards.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	gacha_shards.add_theme_color_override("font_color", Color("ffd060"))
+	area.add_child(gacha_shards)
+
+	# Live 3D preview of the cap in its own little world.
+	var svc := SubViewportContainer.new()
+	svc.stretch = true
+	anchor(svc, 0, 0, 0, 0, 16, 44, 216, 224)
+	area.add_child(svc)
+	var sv := SubViewport.new()
+	sv.own_world_3d = true
+	sv.transparent_bg = true
+	svc.add_child(sv)
+	var c3 := Camera3D.new()
+	c3.position = Vector3(0, 0.55, 0.9)
+	c3.rotation_degrees.x = -32
+	c3.fov = 40
+	sv.add_child(c3)
+	var l3 := DirectionalLight3D.new()
+	l3.rotation_degrees = Vector3(-50, -30, 0)
+	sv.add_child(l3)
+	var we := WorldEnvironment.new()
+	we.environment = Environment.new()
+	we.environment.background_mode = Environment.BG_CLEAR_COLOR
+	we.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	we.environment.ambient_light_color = Color("9090c0")
+	sv.add_child(we)
+	sv.add_child(gacha_view)
+
+	gacha_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	gacha_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	anchor(gacha_result, 0, 0, 0, 0, 8, 228, 224, 270)
+	area.add_child(gacha_result)
+
+	var draw := button("뽑기  ·  조각 %d개" % Logic.DRAW_COST, do_draw, Vector2(200, 40))
+	draw.add_theme_font_size_override("font_size", 16)
+	anchor(draw, 0, 0, 0, 0, 236, 48, 436, 88)
+	area.add_child(draw)
+	var odds := Label.new()
+	odds.text = "일반 60%% · 희귀 28%% · 영웅 10%% · 전설 2%%\n중복이면 조각 %d개를 돌려받아요. 스킨을 누르면 장착." % Logic.DUPLICATE_REFUND
+	odds.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
+	anchor(odds, 0, 0, 0, 0, 236, 94, 620, 130)
+	area.add_child(odds)
+	gacha_grid.columns = 8
+	gacha_grid.add_theme_constant_override("h_separation", 6)
+	gacha_grid.add_theme_constant_override("v_separation", 6)
+	anchor(gacha_grid, 0, 0, 0, 0, 236, 138, 620, 230)
+	area.add_child(gacha_grid)
+	for i in Logic.SKINS.size():
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(38, 38)
+		b.pressed.connect(equip_skin.bind(i))
+		gacha_grid.add_child(b)
+	var close := button("닫기", close_gacha, Vector2(110, 34))
+	anchor(close, 1, 1, 1, 1, -126, -48, -16, -12)
+	area.add_child(close)
+	gacha_flash.color = Color(1, 1, 1, 0)
+	full(gacha_flash).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gacha_screen.add_child(gacha_flash)
+
+
+func open_gacha() -> void:
+	gacha_result.text = ""
+	_show_preview(skin)
+	refresh_gacha()
+	gacha_screen.show()
+
+
+func close_gacha() -> void:
+	gacha_screen.hide()
+	_refresh_sound_button()
+
+
+func _show_preview(i: int) -> void:
+	for ch in gacha_view.get_children():
+		ch.queue_free()
+	rainbow_mats = rainbow_mats.filter(func(m): return m.get_reference_count() > 1)
+	var b := make_cap_body(gacha_view, i)
+	b.rotation.x = 0.35
+	b.scale = Vector3.ONE * 2.2
+
+
+func refresh_gacha() -> void:
+	gacha_shards.text = "황금 조각 %d개" % shards
+	for i in Logic.SKINS.size():
+		var sk: Array = Logic.SKINS[i]
+		var b: Button = gacha_grid.get_child(i)
+		var have := owned.has(i)
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = sk[2] if have else Color("2a2448")
+		sb.set_corner_radius_all(19)
+		sb.border_color = Color.WHITE if i == skin else Logic.RARITY[sk[1]][2]
+		sb.set_border_width_all(3 if i == skin else 2)
+		for st in ["normal", "hover", "pressed", "focus"]:
+			b.add_theme_stylebox_override(st, sb)
+		b.text = "" if have else "?"
+		b.tooltip_text = ("[%s] %s" % [Logic.RARITY[sk[1]][0], sk[0]]) if have else "아직 없음"
+
+
+func do_draw() -> void:
+	if shards < Logic.DRAW_COST:
+		play("tap", -4.0, 0.6)
+		gacha_result.add_theme_color_override("font_color", Color("ff9a8a"))
+		gacha_result.text = "조각이 모자라요. 코스 위 황금 뚜껑을 통과하거나 새 구간에 가 보세요."
+		return
+	shards -= Logic.DRAW_COST
+	var i := Logic.draw_skin(randf(), randf())
+	var sk: Array = Logic.SKINS[i]
+	var dup := owned.has(i)
+	if dup:
+		shards += Logic.DUPLICATE_REFUND
+	else:
+		owned.append(i)
+		skin = i  # wear the new one right away
+	save_game()
+	_show_preview(i)
+	spin_boost = 14.0
+	play("pop", 0.0, randf_range(0.95, 1.05))
+	if sk[1] >= 2:
+		play("record", 0.0, 1.0 if sk[1] == 2 else 1.2)
+	var rc: Color = Logic.RARITY[sk[1]][2]
+	gacha_flash.color = Color(rc, 0.0)
+	var tw := create_tween()
+	tw.tween_property(gacha_flash, "color:a", 0.55 + 0.15 * sk[1], 0.06)
+	tw.tween_property(gacha_flash, "color:a", 0.0, 0.5)
+	gacha_result.add_theme_color_override("font_color", rc)
+	gacha_result.text = "[%s] %s\n%s" % [Logic.RARITY[sk[1]][0], sk[0], "중복! 조각 %d개 돌려받음" % Logic.DUPLICATE_REFUND if dup else "새 스킨! 바로 장착했어요"]
+	refresh_gacha()
+
+
+func equip_skin(i: int) -> void:
+	if not owned.has(i):
+		play("tap", -4.0, 0.6)
+		return
+	play("tap")
+	skin = i
+	save_game()
+	_show_preview(i)
+	refresh_gacha()
 
 
 # ---------- screen, input, menus ----------
@@ -1015,6 +1290,10 @@ func _on_reset() -> void:
 
 
 func _on_key(key: int) -> void:
+	if gacha_screen.visible:
+		if key == KEY_ESCAPE:
+			close_gacha()
+		return
 	if title_screen.visible:
 		if key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 			close_title()
@@ -1044,6 +1323,7 @@ func _notification(what: int) -> void:
 
 
 func _on_node_pressed(id: String) -> void:
+	play("tap")
 	selected = id  # selecting only shows details; the 구매 button buys
 	refresh_tree()
 
@@ -1113,6 +1393,10 @@ func start_aim() -> void:
 		c.node.queue_free()
 		c.trail.queue_free()
 	caps = []
+	collected = {}
+	for k in pickup_nodes:
+		if is_instance_valid(pickup_nodes[k]):
+			pickup_nodes[k].visible = true
 	tree_screen.hide()
 	result_panel.hide()
 	tip.text = "던질 방향으로 끌었다 놓기" + ("  ·  탭: 지난 조준 그대로" if last_aim != Vector2.ZERO else "")
@@ -1179,6 +1463,7 @@ func launch() -> void:
 		c.spin = rng.randf() * TAU
 		c.node.position = cap_pos3(c)
 		caps.append(c)
+	play("flick", 0.0, randf_range(0.95, 1.08))
 	fizz_max = int(Logic.value("fizz", levels.fizz))
 	fizz_left = fizz_max
 	last_zone = 0
@@ -1195,41 +1480,66 @@ func use_fizz() -> void:
 	for c in caps:
 		if c.delay <= 0.0 and Logic.fizz(c, Logic.value("fizz_pow", levels.fizz_pow), Logic.value("fizz_lift", levels.fizz_lift)):
 			used = true
-			for i in 10:
-				spawn_effect("foam", cap_pos3(c), Vector3(randf_range(-3, -0.5), randf_range(-0.5, 1.5), randf_range(-0.6, 0.6)))
+			c.fizz_t = 0.7  # trail turns into a foam jet for a moment
+			var p := cap_pos3(c)
+			# A big, readable burst: foam spray backwards, a shock ring and a word.
+			for i in 26:
+				spawn_effect("bigfoam", p, Vector3(randf_range(-5.0, -1.0), randf_range(-0.8, 2.5), randf_range(-1.2, 1.2)))
+			spawn_effect("fizzring", p)
 	if used:
 		fizz_left -= 1
+		shake = 0.18
+		play("fizz", 0.0, randf_range(0.95, 1.1))
+		spawn_effect("text", cap_pos3(lead_cap()) + Vector3(0, 0.5, 0.2))
 
 
-func spawn_effect(kind: String, pos: Vector3, vel := Vector3.ZERO) -> void:
-	var node: MeshInstance3D
+func spawn_effect(kind: String, pos: Vector3, vel := Vector3.ZERO, text := "치익!") -> void:
+	var node: Node3D
 	var life := 0.6
-	if kind == "ring":
+	if kind == "text":
+		var l := label3d(self, text, pos, 20, Color("c8f4ff"))
+		l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		l.no_depth_test = true
+		l.outline_size = 8
+		effects.append([l, 0.8, 0.8, kind, Vector3(0, 1.2, 0)])
+		return
+	var mi := MeshInstance3D.new()
+	if kind == "ring" or kind == "fizzring":
 		var t := TorusMesh.new()
 		t.inner_radius = 0.16
-		t.outer_radius = 0.2
+		t.outer_radius = 0.2 if kind == "ring" else 0.24
 		t.rings = 16
 		t.ring_segments = 4
-		node = MeshInstance3D.new()
-		node.mesh = t
+		mi.mesh = t
 		life = 0.5
+		if kind == "fizzring":
+			mi.rotation = Vector3(0, 0, PI / 2)  # faces the direction of travel
 	else:
-		node = MeshInstance3D.new()
 		var s := SphereMesh.new()
-		s.radius = 0.04 if kind == "foam" else 0.05
+		s.radius = 0.04 if kind == "foam" else (randf_range(0.06, 0.12) if kind == "bigfoam" else 0.05)
 		s.height = s.radius * 2.0
 		s.radial_segments = 6
 		s.rings = 3
-		node.mesh = s
+		mi.mesh = s
+		if kind == "bigfoam":
+			life = randf_range(0.7, 1.1)
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.albedo_color = Color.WHITE if kind != "dust" else look(cam_meters(), 0).lightened(0.3)
-	node.material_override = m
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.position = pos
-	add_child(node)
-	effects.append([node, life, life, kind, vel])
+	m.albedo_color = Color.WHITE
+	if kind == "dust":
+		m.albedo_color = look(cam_meters(), 0).lightened(0.3)
+	elif kind == "fizzring":
+		m.albedo_color = Color("a8f0ff")
+	elif kind == "bigfoam":
+		m.albedo_color = Color(0.9, 0.97, 1.0).lerp(Color("a8f0ff"), randf())
+	elif kind == "spark":
+		m.albedo_color = Color("ffe070")
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = pos
+	add_child(mi)
+	effects.append([mi, life, life, kind, vel])
 
 
 func lead_cap() -> Dictionary:
@@ -1242,6 +1552,17 @@ func lead_cap() -> Dictionary:
 
 func cam_meters() -> float:
 	return (cam.position.x - 0.3 * cam.position.z) / S / Logic.PX_PER_M - Logic.START_X / Logic.PX_PER_M
+
+
+func _collect(key: float, at: Vector3) -> void:
+	collected[key] = true
+	shards += 1
+	play("coin", 0.0, randf_range(1.0, 1.15))
+	if pickup_nodes.has(key) and is_instance_valid(pickup_nodes[key]):
+		pickup_nodes[key].visible = false
+	for i in 12:
+		spawn_effect("spark", at, Vector3(randf_range(-2, 2), randf_range(0, 3), randf_range(-1, 1)))
+	spawn_effect("text", at + Vector3(0, 0.4, 0.2), Vector3.ZERO, "황금 조각 +1")
 
 
 func cam_target() -> Vector3:
@@ -1265,19 +1586,31 @@ func _physics_process(dt: float) -> void:
 		if c.delay > 0.0:
 			c.delay -= dt
 			continue
+		var m_before := Logic.meters(c.pos.x)
 		var ev := Logic.step(c, dt, levels)
 		var p := cap_pos3(c)
+		var lift: float = Logic.ground_y(c.pos.x) - c.pos.y
+		for k in Logic.pickups_in(m_before, Logic.meters(c.pos.x)):
+			if not collected.has(k[0]) and absf(lift - k[1]) < Logic.PICKUP_RADIUS:
+				_collect(k[0], p)
 		match ev:
 			"land":
+				var now := Time.get_ticks_msec()
+				if now - last_land_sfx > 45:  # six caps landing together shouldn't stack into noise
+					last_land_sfx = now
+					var loud := clampf(c.vel.length() / 500.0, 0.2, 1.0)
+					play(["land_a", "land_b", "land_c"].pick_random(), linear_to_db(loud), randf_range(0.9, 1.2))
 				spawn_effect("ring", Vector3(p.x, p.y - 0.03, p.z))
 				for i in 5:
 					spawn_effect("dust", p, Vector3(randf_range(-0.8, 0.8), randf_range(0.4, 1.4), randf_range(-0.5, 0.5)))
 			"hit":
 				shake = 0.25
+				play("hit", 0.0, randf_range(0.9, 1.1))
 				for i in 10:
 					spawn_effect("dust", p, Vector3(randf_range(-2.0, 0.2), randf_range(0.5, 2.0), randf_range(-0.6, 0.6)))
 			"portal":
 				shake = 0.4
+				play("hit", 2.0, 0.7)
 				if not portal_warned:
 					portal_warned = true
 					show_banner("포탈이 닫혀 있어요 · 「차원 열쇠」 필요")
@@ -1346,21 +1679,44 @@ func _process(dt: float) -> void:
 			c.points.pop_front()
 		if c.state == "stop" and not c.points.is_empty():
 			c.points.pop_front()
+		if c.has("fizz_t"):
+			c.fizz_t = maxf(0.0, c.fizz_t - dt)
 		_draw_trail(c)
 
 	for e in effects:
 		e[1] -= dt
 		var t: float = 1.0 - e[1] / e[2]
-		var node: MeshInstance3D = e[0]
-		if e[3] == "ring":
-			node.scale = Vector3.ONE * (1.0 + t * 4.0)
+		var node: Node3D = e[0]
+		match e[3]:
+			"ring":
+				node.scale = Vector3.ONE * (1.0 + t * 4.0)
+			"fizzring":
+				node.scale = Vector3.ONE * (1.0 + t * 7.0)
+			"text":
+				node.position += e[4] * dt
+				node.scale = Vector3.ONE * (1.0 + 0.4 * sin(minf(t * 6.0, PI)))
+			_:
+				e[4].y -= (1.5 if e[3] == "bigfoam" else 4.0) * dt
+				node.position += e[4] * dt
+		if node is Label3D:
+			node.modulate.a = 1.0 - t * t
 		else:
-			e[4].y -= 4.0 * dt
-			node.position += e[4] * dt
-		node.material_override.albedo_color.a = 1.0 - t
+			node.material_override.albedo_color.a = 1.0 - t
 		if e[1] <= 0.0:
 			node.queue_free()
 	effects = effects.filter(func(e): return e[1] > 0.0)
+
+	# Rainbow skins cycle hue; golden pickups spin; gacha preview turns.
+	var hue := Color.from_hsv(fposmod(tsec * 0.25, 1.0), 0.65, 1.0)
+	for rm in rainbow_mats:
+		rm.albedo_color = hue
+		rm.emission = hue
+	for k in pickup_nodes:
+		var gp = pickup_nodes[k]
+		if is_instance_valid(gp):
+			gp.rotation.y = tsec * 3.0 + k
+	spin_boost = maxf(0.0, spin_boost - dt * 6.0)
+	gacha_view.rotation.y += dt * (1.2 + spin_boost)
 
 	if state == AIM:
 		_update_aim()
@@ -1374,12 +1730,14 @@ func _draw_trail(c: Dictionary) -> void:
 	if n < 2:
 		return
 	im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	var foam: float = clampf(c.get("fizz_t", 0.0) / 0.7, 0.0, 1.0)
 	for i in n:
 		var k := float(i) / (n - 1)
-		var w := 0.06 * k
-		im.surface_set_color(Color(1.0, 0.85 + 0.15 * k, 0.6 + 0.4 * k, 0.75 * k))
+		var w := (0.06 + 0.1 * foam) * k
+		var col := Color(1.0, 0.85 + 0.15 * k, 0.6 + 0.4 * k, 0.75 * k).lerp(Color(0.75, 0.95, 1.0, 0.9 * k), foam)
+		im.surface_set_color(col)
 		im.surface_add_vertex(c.points[i] + Vector3(0, w, 0))
-		im.surface_set_color(Color(1.0, 0.85 + 0.15 * k, 0.6 + 0.4 * k, 0.75 * k))
+		im.surface_set_color(col)
 		im.surface_add_vertex(c.points[i] - Vector3(0, w, 0))
 	im.surface_end()
 
@@ -1439,7 +1797,10 @@ func finish() -> void:
 		far = maxf(far, m)
 		blocked = blocked or c.blocked
 	money += earned
-	var record := far > best
+	var record := far > best and far > 1.0
+	if record:
+		shards += 2
+		play("record")
 	best = maxf(best, far)
 	save_game()
 	state = RESULT
@@ -1454,7 +1815,7 @@ func finish() -> void:
 	if blocked and levels.portal_key == 0:
 		result_note.text = "포탈이 닫혀 있어요. 업그레이드에서 「차원 열쇠」를 찾아보세요."
 	elif record:
-		result_note.text = "★ 최고 기록!" + ("  ·  살 수 있는 업그레이드 %d개" % affordable if affordable > 0 else "")
+		result_note.text = "★ 최고 기록! 황금 조각 +2" + ("  ·  업그레이드 %d개 가능" % affordable if affordable > 0 else "")
 	else:
 		result_note.text = "살 수 있는 업그레이드 %d개" % affordable if affordable > 0 else "₩ %d 보유" % money
 	await get_tree().create_timer(0.6).timeout
@@ -1481,12 +1842,19 @@ func update_hud() -> void:
 		speed_gauge.value = lead.vel.length() / (Logic.value("power", levels.power) * 1.6)
 		if m >= Logic.PORTAL_M and not portal_crossed:
 			portal_crossed = true
+			play("portal", 2.0)
 			var fl := create_tween()
 			fl.tween_property(flash, "color:a", 1.0, 0.08)
 			fl.tween_property(flash, "color:a", 0.0, 0.7)
 		if zi != last_zone:
 			last_zone = zi
-			show_banner("%s  ·  보증금 x%d" % [z[1], z[3]])
+			if zi > zones_seen:  # first time here: a few shards for the gacha
+				zones_seen = zi
+				shards += 5
+				play("coin", 0.0, 0.9)
+				show_banner("%s  ·  첫 도착! 황금 조각 +5" % z[1])
+			else:
+				show_banner("%s  ·  보증금 x%d" % [z[1], z[3]])
 	elif state == AIM:
 		dist_label.text = "₩ %d" % money
 		mult_label.text = "최고 기록 " + Logic.distance_text(best)
@@ -1501,7 +1869,9 @@ func update_hud() -> void:
 func buy(id: String) -> void:
 	var c := Logic.cost(id, levels[id])
 	if money < c or levels[id] >= Logic.UPGRADES[id][1] or not Logic.unlocked(id, levels):
+		play("tap", -4.0, 0.6)
 		return
+	play("pop", -2.0, randf_range(1.0, 1.1))
 	money -= c
 	levels[id] += 1
 	save_game()
@@ -1511,7 +1881,7 @@ func buy(id: String) -> void:
 func save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels}))
+		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted}))
 
 
 func load_game() -> void:
@@ -1522,6 +1892,20 @@ func load_game() -> void:
 		return  # corrupt save: start fresh rather than crash
 	money = int(d.get("money", 0))
 	best = float(d.get("best", 0.0))
+	shards = maxi(0, int(d.get("shards", 0)))
+	zones_seen = clampi(int(d.get("zones_seen", 0)), 0, Logic.ZONES.size() - 1)
+	muted = bool(d.get("muted", false))
+	var ow = d.get("owned", [0])
+	if ow is Array:
+		owned = []
+		for i in ow:
+			if int(i) >= 0 and int(i) < Logic.SKINS.size() and not owned.has(int(i)):
+				owned.append(int(i))
+	if not owned.has(0):
+		owned.append(0)
+	skin = int(d.get("skin", 0))
+	if not owned.has(skin):
+		skin = 0
 	var l = d.get("levels", {})
 	if l is Dictionary:
 		for id in levels:
