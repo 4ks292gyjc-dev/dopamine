@@ -4,6 +4,7 @@
 
 ## 실행
 - **바로 플레이 (폰·태블릿·PC 브라우저)**: https://4ks292gyjc-dev.github.io/dopamine/
+  폰에서 "홈 화면에 추가"를 하면 FLICK 아이콘으로 앱처럼 전체 화면·가로로 실행됩니다(`web/`의 아이콘과 `flick.webmanifest`).
   이 브랜치에 커밋이 올라가면 `.github/workflows/pages.yml`이 테스트, 웹 빌드, 배포를 자동으로 합니다.
 - **에디터에서 실행**: [Godot 4.3](https://godotengine.org/download/archive/4.3-stable/)을 설치하고 이 폴더의 `project.godot`을 연 뒤 F5를 누릅니다.
 
@@ -104,6 +105,7 @@ PC, 태블릿, 폰 어디서든 같은 방식으로 합니다. 화면 비율(16:
 - `art/ground/*.png`: 구간별 바닥 도트 타일 10종(코드로 생성, 32px = 2m).
 - `art/portal_gate.png`, `art/portal_vortex.png`, `portal.gdshader`: 대각선 시점의 도트 포탈 게이트(Higgsfield Seedream 5.5, 투명 배경)와 소용돌이(Z Image). 셰이더가 게이트 구멍 안의 소용돌이를 128px 격자에 맞춰 회전시킵니다.
 - `art/icon_*.png`: 업그레이드 아이콘. 대부분 Higgsfield(Z Image)로 생성해 32×32로 잘랐고, 백스핀과 차원 열쇠는 직접 그렸습니다.
+- `icon.png`, `web/icon-*.png`: 앱 아이콘. 게임의 3D 병뚜껑을 탄산 불꽃과 함께 렌더링하고 빛줄기 배경과 합쳐 128px 도트로 줄였습니다.
 - `fonts/Galmuri11.ttf`: 한글 도트 폰트 [Galmuri](https://github.com/quiple/galmuri) (SIL OFL 1.1, `fonts/Galmuri-OFL.md`)
 
 생성 이미지를 상업적으로 쓰기 전에 Higgsfield의 이용 약관을 확인하세요.

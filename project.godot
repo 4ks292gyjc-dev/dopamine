@@ -8,6 +8,7 @@ config/name="FLICK"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 config/quit_on_go_back=false
+config/icon="res://icon.png"
 
 [display]
 

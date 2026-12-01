@@ -41,6 +41,7 @@ jobs:
           mkdir -p build/web
           "$GODOT" --headless --export-release "Web" build/web/index.html
           test -f build/web/index.wasm
+          cp web/flick.webmanifest web/icon-*.png build/web/  # home-screen icon and app manifest
 
       - uses: actions/upload-pages-artifact@v3
         with:
