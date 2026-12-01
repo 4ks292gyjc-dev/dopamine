@@ -240,6 +240,12 @@ static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 	var m0 := meters(cap.pos.x)
 	var zone := zone_at(m0)
 	var event := ""
+	if cap.get("thrust", 0.0) > 0.0:
+		var burn := minf(dt, cap.thrust)
+		cap.thrust -= burn
+		cap.vel.x += cap.thrust_pow * burn / THRUST_TIME
+		cap.vel.y -= cap.thrust_pow * cap.thrust_lift * 0.6 * burn / THRUST_TIME
+		cap.state = "fly"
 	if cap.state == "fly":
 		cap.vel.y += GRAVITY * zone[5] * dt
 		cap.vel.x -= DRAG * zone[6] * value("air", lv.air) * cap.vel.x * absf(cap.vel.x) * dt
@@ -292,11 +298,17 @@ static func land(cap: Dictionary, steep: float, rest: float, keep := 0.9) -> voi
 		cap.state = "slide"
 
 
+# Fizz is a short rocket burn: the push is spread over THRUST_TIME instead of landing at once.
+const THRUST_TIME := 0.5
+
+
 static func fizz(cap: Dictionary, power: float, lift := 0.5) -> bool:
 	if cap.state == "stop":
 		return false
-	cap.vel.x += power
-	cap.vel.y = minf(cap.vel.y, -power * lift)
+	cap.thrust = THRUST_TIME
+	cap.thrust_pow = power
+	cap.thrust_lift = lift
+	cap.vel.y = minf(cap.vel.y, -power * lift * 0.4)  # pop off the floor so the burn has room
 	cap.state = "fly"
 	return true
 

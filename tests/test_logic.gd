@@ -44,7 +44,12 @@ func _init() -> void:
 	# Fizz relaunches a sliding cap but not a stopped one.
 	var f := Logic.new_cap(Vector2(50, 0))
 	f.state = "slide"
-	check(Logic.fizz(f, 60.0) and f.state == "fly" and f.vel.x == 110.0, "fizz relaunches")
+	check(Logic.fizz(f, 60.0) and f.state == "fly" and f.thrust > 0.0, "fizz relaunches as a burn")
+	f.pos.y = Logic.GROUND_Y - 200.0
+	var vx0: float = f.vel.x
+	for i in 40:
+		Logic.step(f, 1.0 / 60.0, lv)
+	check(f.thrust <= 0.0 and f.vel.x > vx0 + 50.0, "the burn adds about its full push over half a second")
 	check(not Logic.fizz(steep, 60.0), "fizz ignores stopped cap")
 
 	# Obstacles slow a cap that runs into them, once each.

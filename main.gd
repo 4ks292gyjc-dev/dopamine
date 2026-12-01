@@ -717,6 +717,25 @@ func make_cap_body(parent: Node3D, skin_i: int) -> Node3D:
 func make_cap_node() -> Node3D:
 	var n := Node3D.new()
 	var body := make_cap_body(n, skin)
+	# Foam exhaust shown while a fizz burn is running: narrow at the cap, wide at the tail.
+	var plume := MeshInstance3D.new()
+	plume.name = "Plume"
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.24
+	cone.bottom_radius = 0.07
+	cone.height = 1.0
+	cone.radial_segments = 10
+	cone.rings = 1
+	plume.mesh = cone
+	var pm := StandardMaterial3D.new()
+	pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pm.albedo_color = Color(0.85, 0.97, 1.0, 0.75)
+	pm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	plume.material_override = pm
+	plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	plume.visible = false
+	n.add_child(plume)
 	body.scale = Vector3.ONE * 1.5  # readable at a glance even when the camera pulls back
 	var shadow := MeshInstance3D.new()
 	shadow.name = "Shadow"
@@ -1483,8 +1502,8 @@ func use_fizz() -> void:
 			c.fizz_t = 0.7  # trail turns into a foam jet for a moment
 			var p := cap_pos3(c)
 			# A big, readable burst: foam spray backwards, a shock ring and a word.
-			for i in 26:
-				spawn_effect("bigfoam", p, Vector3(randf_range(-5.0, -1.0), randf_range(-0.8, 2.5), randf_range(-1.2, 1.2)))
+			for i in 12:
+				spawn_effect("bigfoam", p, Vector3(randf_range(-4.0, -1.0), randf_range(-0.8, 2.0), randf_range(-1.0, 1.0)))
 			spawn_effect("fizzring", p)
 	if used:
 		fizz_left -= 1
@@ -1523,6 +1542,10 @@ func spawn_effect(kind: String, pos: Vector3, vel := Vector3.ZERO, text := "ì¹˜ì
 		mi.mesh = s
 		if kind == "bigfoam":
 			life = randf_range(0.7, 1.1)
+		elif kind == "jet":
+			s.radius = randf_range(0.05, 0.09)
+			s.height = s.radius * 2.0
+			life = randf_range(0.45, 0.8)
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1531,8 +1554,8 @@ func spawn_effect(kind: String, pos: Vector3, vel := Vector3.ZERO, text := "ì¹˜ì
 		m.albedo_color = look(cam_meters(), 0).lightened(0.3)
 	elif kind == "fizzring":
 		m.albedo_color = Color("a8f0ff")
-	elif kind == "bigfoam":
-		m.albedo_color = Color(0.9, 0.97, 1.0).lerp(Color("a8f0ff"), randf())
+	elif kind == "bigfoam" or kind == "jet":
+		m.albedo_color = Color(0.92, 0.98, 1.0).lerp(Color("a8f0ff"), randf() * 0.7)
 	elif kind == "spark":
 		m.albedo_color = Color("ffe070")
 	mi.material_override = m
@@ -1551,7 +1574,7 @@ func lead_cap() -> Dictionary:
 
 
 func cam_meters() -> float:
-	return (cam.position.x - 0.3 * cam.position.z) / S / Logic.PX_PER_M - Logic.START_X / Logic.PX_PER_M
+	return (cam.position.x - 0.12 * cam.position.z) / S / Logic.PX_PER_M - Logic.START_X / Logic.PX_PER_M
 
 
 func _collect(key: float, at: Vector3) -> void:
@@ -1576,7 +1599,7 @@ func cam_target() -> Vector3:
 	# Pull back when the cap is high or fast, so both it and the ground stay in frame.
 	var back := minf(7.0 + maxf(0.0, p.y - floor_h - 1.0) * 1.4 + minf(speed * 0.02, 1.5), 14.0)
 	# Rise with a high cap so it stays on screen (the camera looks down, leaving little room above).
-	return Vector3(p.x + 0.3 * back, maxf(floor_h + 2.5 * back / 7.0, p.y + 0.8), back)
+	return Vector3(p.x + 0.12 * back, maxf(floor_h + 2.5 * back / 7.0, p.y + 0.8), back)
 
 
 func _physics_process(dt: float) -> void:
@@ -1587,6 +1610,12 @@ func _physics_process(dt: float) -> void:
 			c.delay -= dt
 			continue
 		var m_before := Logic.meters(c.pos.x)
+		if c.get("thrust", 0.0) > 0.0:
+			var dir := Vector3(c.vel.x, -c.vel.y, 0.0).normalized()
+			var cv := Vector3(c.vel.x, -c.vel.y, 0.0) * S
+			for i in 3:  # foam blasting out the back, left behind as a jet trail
+				var spread := Vector3(randf_range(-0.5, 0.5), randf_range(-0.5, 0.5), randf_range(-0.5, 0.5))
+				spawn_effect("jet", cap_pos3(c) - dir * 0.25, cv * 0.15 - dir * randf_range(2.5, 5.0) + spread)
 		var ev := Logic.step(c, dt, levels)
 		var p := cap_pos3(c)
 		var lift: float = Logic.ground_y(c.pos.x) - c.pos.y
@@ -1681,6 +1710,15 @@ func _process(dt: float) -> void:
 			c.points.pop_front()
 		if c.has("fizz_t"):
 			c.fizz_t = maxf(0.0, c.fizz_t - dt)
+		var plume: MeshInstance3D = c.node.get_node("Plume")
+		var burning: bool = c.get("thrust", 0.0) > 0.0
+		plume.visible = burning
+		if burning:
+			var d := Vector2(c.vel.x, -c.vel.y).normalized()
+			var length: float = 0.9 + 0.35 * sin(tsec * 45.0 + c.lane * 7.0) + 0.4 * (c.thrust / Logic.THRUST_TIME)
+			plume.scale = Vector3(1.0 + 0.15 * sin(tsec * 60.0), length, 1.0 + 0.15 * sin(tsec * 60.0))
+			plume.rotation = Vector3(0, 0, atan2(d.x, -d.y))  # cone axis points out of the back
+			plume.position = Vector3(-d.x, -d.y, 0.0) * (0.18 + length * 0.5)
 		_draw_trail(c)
 
 	for e in effects:
@@ -1692,6 +1730,10 @@ func _process(dt: float) -> void:
 				node.scale = Vector3.ONE * (1.0 + t * 4.0)
 			"fizzring":
 				node.scale = Vector3.ONE * (1.0 + t * 7.0)
+			"jet":
+				e[4] *= 1.0 - 2.5 * dt  # puffs slow down and swell like foam
+				node.position += e[4] * dt
+				node.scale = Vector3.ONE * (1.0 + t * 2.2)
 			"text":
 				node.position += e[4] * dt
 				node.scale = Vector3.ONE * (1.0 + 0.4 * sin(minf(t * 6.0, PI)))
