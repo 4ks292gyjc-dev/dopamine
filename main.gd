@@ -91,6 +91,18 @@ var tree_info := Label.new()
 var tree_title := Label.new()
 var tree_money := Label.new()
 var buy_button := Button.new()
+var ui := CanvasLayer.new()
+var bg_layer := CanvasLayer.new()
+var safe_controls: Array = []  # kept clear of notches / rounded corners on phones
+var aim_line: AimLine
+var title_screen := Control.new()
+var pause_screen := Control.new()
+var reset_button := Button.new()
+var reset_armed := false
+var hand := TextureRect.new()
+var pause_btn: Button
+var touch := DisplayServer.is_touchscreen_available()
+var bg_scale := 1.0
 
 
 class Gauge extends Control:
@@ -123,6 +135,39 @@ class TreeLines extends Control:
 			draw_line(l[0], l[1], Color("f0c860") if l[2] else Color(1, 1, 1, 0.2), 2.0)
 
 
+# Shows the pull while aiming: where the finger went down, how far it is pulled, where the cap goes.
+class AimLine extends Control:
+	var a := Vector2.ZERO
+	var b := Vector2.ZERO
+	var pct := 0.0
+	var dir := Vector2.ZERO
+
+	func _draw() -> void:
+		if pct <= 0.0:
+			return
+		var n := int(a.distance_to(b) / 6.0)
+		for i in n:  # dashed pull line
+			if i % 2 == 0:
+				draw_line(a.lerp(b, float(i) / n), a.lerp(b, float(i + 1) / n), Color(1, 1, 1, 0.7), 2.0)
+		draw_arc(a, 8.0, 0.0, TAU, 16, Color.WHITE, 2.0)
+		draw_circle(b, 5.0, Color(1, 1, 1, 0.9))
+		var tip_pt := a + dir * (24.0 + 40.0 * pct)
+		var col := Color("7cf07c").lerp(Color("ff6a4a"), pct)
+		draw_line(a, tip_pt, col, 3.0)
+		draw_line(tip_pt, tip_pt - dir.rotated(0.5) * 9.0, col, 3.0)
+		draw_line(tip_pt, tip_pt - dir.rotated(-0.5) * 9.0, col, 3.0)
+		draw_string(get_theme_default_font(), a + Vector2(12, -12), "%d%%" % int(round(pct * 100)), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
+
+
+# Keyboard and Android back keep working while the tree is paused.
+class KeyRouter extends Node:
+	var handler: Callable
+
+	func _unhandled_input(e: InputEvent) -> void:
+		if e is InputEventKey and e.pressed and not e.echo:
+			handler.call(e.keycode)
+
+
 func _ready() -> void:
 	for id in Logic.UPGRADES:
 		levels[id] = 0
@@ -131,6 +176,12 @@ func _ready() -> void:
 	_build_ui()
 	start_aim()
 	cam.position = cam_target()
+	get_viewport().size_changed.connect(_layout)
+	_layout()
+	var keys := KeyRouter.new()
+	keys.handler = _on_key
+	keys.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(keys)
 
 
 # ---------- world ----------
@@ -246,7 +297,7 @@ func _build_world() -> void:
 	cam.rotation_degrees.x = -4.0
 	add_child(cam)
 
-	var bg := CanvasLayer.new()
+	var bg := bg_layer
 	bg.layer = -1
 	pano.texture = PANO
 	pano.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -261,7 +312,6 @@ func _build_world() -> void:
 		tr.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 		tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		var w: float = layer[0].get_width()
-		tr.size = Vector2(640.0 + w, 360.0)
 		space_layer.add_child(tr)
 		space_tiles.append([tr, w, layer[1]])
 	add_child(bg)
@@ -510,6 +560,47 @@ func cap_pos3(c: Dictionary) -> Vector3:
 
 # ---------- UI ----------
 
+func anchor(c: Control, l: float, t: float, r: float, b: float, ol := 0.0, ot := 0.0, or_ := 0.0, ob := 0.0) -> Control:
+	c.anchor_left = l
+	c.anchor_top = t
+	c.anchor_right = r
+	c.anchor_bottom = b
+	c.offset_left = ol
+	c.offset_top = ot
+	c.offset_right = or_
+	c.offset_bottom = ob
+	return c
+
+
+func full(c: Control) -> Control:
+	return anchor(c, 0, 0, 1, 1)
+
+
+func safe_area(parent: Control) -> Control:
+	var c := full(Control.new())
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(c)
+	safe_controls.append(c)
+	return c
+
+
+func panel_style(border: Color, alpha := 0.92) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.07, 0.16, alpha)
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_content_margin_all(8)
+	return sb
+
+
+func button(text: String, cb: Callable, min_size := Vector2(150, 34)) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = min_size
+	b.pressed.connect(cb)
+	return b
+
+
 func _build_ui() -> void:
 	var theme := Theme.new()
 	theme.default_font = FONT
@@ -527,66 +618,92 @@ func _build_ui() -> void:
 		theme.set_stylebox(s[0], "Button", sb)
 	theme.set_stylebox("focus", "Button", StyleBoxEmpty.new())
 
-	var ui := CanvasLayer.new()
 	ui.layer = 1
+	ui.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(ui)
-	var root := Control.new()
+	var root := full(Control.new())
 	root.theme = theme
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(root)
 
-	dist_label.position = Vector2(26, 6)
+	aim_line = AimLine.new()
+	full(aim_line).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(aim_line)
+
+	var hud := safe_area(root)
+	anchor(dist_label, 0, 0, 0, 0, 26, 4)
 	dist_label.add_theme_font_size_override("font_size", 24)
-	mult_label.position = Vector2(26, 36)
+	anchor(mult_label, 0, 0, 0, 0, 26, 34)
 	mult_label.add_theme_color_override("font_color", Color("ffe080"))
-	bounce_label.position = Vector2(26, 54)
+	anchor(bounce_label, 0, 0, 0, 0, 26, 52)
 	bounce_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
-	tip.position = Vector2(26, 338)
-	banner.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	banner.position.y = 70
+	anchor(tip, 0, 1, 0, 1, 26, -30, 26, -8)
+	var tip_bg := StyleBoxFlat.new()
+	tip_bg.bg_color = Color(0, 0, 0, 0.5)
+	tip_bg.set_corner_radius_all(4)
+	tip_bg.content_margin_left = 6
+	tip_bg.content_margin_right = 6
+	tip_bg.content_margin_top = 2
+	tip_bg.content_margin_bottom = 2
+	tip.add_theme_stylebox_override("normal", tip_bg)
+	anchor(banner, 0, 0, 1, 0, 0, 70, 0, 100)
 	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner.add_theme_font_size_override("font_size", 24)
 	banner.modulate.a = 0.0
 	for l in [dist_label, mult_label, bounce_label, tip, banner]:
-		root.add_child(l)
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hud.add_child(l)
 
 	speed_gauge = Gauge.new()
-	speed_gauge.position = Vector2(8, 60)
-	speed_gauge.size = Vector2(10, 240)
-	root.add_child(speed_gauge)
+	anchor(speed_gauge, 0, 0.17, 0, 0.83, 8, 0, 18, 0)
+	hud.add_child(speed_gauge)
 	fizz_gauge = Gauge.new()
-	fizz_gauge.position = Vector2(622, 60)
-	fizz_gauge.size = Vector2(10, 240)
+	anchor(fizz_gauge, 1, 0.17, 1, 0.83, -18, 0, -8, 0)
 	fizz_gauge.fill = Color("8ae8ff")
-	root.add_child(fizz_gauge)
+	hud.add_child(fizz_gauge)
+
+	pause_btn = button("II", toggle_pause, Vector2(34, 30))
+	anchor(pause_btn, 1, 0, 1, 0, -46, 8, -12, 38)
+	pause_btn.tooltip_text = "일시정지 (Esc)"
+	hud.add_child(pause_btn)
+
+	hand.texture = preload("res://art/icon_power.png")
+	hand.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hand.scale = Vector2(2, 2)
+	hand.visible = false
+	root.add_child(hand)
 
 	flash.color = Color(1, 1, 1, 0)
-	flash.set_anchors_preset(Control.PRESET_FULL_RECT)
-	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	full(flash).mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(flash)
 	_build_tree(root)
+	_build_pause(root)
+	_build_title(root)
 
 
 func _build_tree(root: Control) -> void:
-	tree_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
+	full(tree_screen)
 	root.add_child(tree_screen)
 	var bg := ColorRect.new()
 	bg.color = Color("1b2246")
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	tree_screen.add_child(bg)
-	tree_lines = TreeLines.new()
-	tree_lines.set_anchors_preset(Control.PRESET_FULL_RECT)
-	tree_lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tree_screen.add_child(tree_lines)
+	tree_screen.add_child(full(bg))
+	var area := safe_area(tree_screen)
+	area.mouse_filter = Control.MOUSE_FILTER_PASS
 
-	tree_money.position = Vector2(16, 10)
+	anchor(tree_money, 0, 0, 0, 0, 16, 8)
 	tree_money.add_theme_font_size_override("font_size", 24)
 	tree_money.add_theme_color_override("font_color", Color("ffe080"))
-	tree_title.position = Vector2(16, 40)
+	anchor(tree_title, 0, 0, 1, 0, 16, 38, -16, 54)
 	for l in [tree_money, tree_title]:
-		tree_screen.add_child(l)
+		area.add_child(l)
 
+	# The graph keeps its own coordinates (TREE_POS) and is centred in whatever space is left.
+	var graph := anchor(Control.new(), 0.5, 0.5, 0.5, 0.5, -280, -150, 280, 90)
+	graph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	area.add_child(graph)
+	tree_lines = TreeLines.new()
+	full(tree_lines).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	graph.add_child(tree_lines)
 	for id in Logic.UPGRADES:
 		var b := Button.new()
 		b.custom_minimum_size = Vector2(44, 44)
@@ -597,38 +714,169 @@ func _build_tree(root: Control) -> void:
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.add_theme_constant_override("icon_max_width", 32)
 		b.pressed.connect(_on_node_pressed.bind(id))
-		tree_screen.add_child(b)
+		graph.add_child(b)
 		var lv := Label.new()
 		lv.position = TREE_POS[id] + Vector2(-30, 24)
 		lv.size = Vector2(60, 14)
 		lv.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		tree_screen.add_child(lv)
+		graph.add_child(lv)
 		tree_buttons[id] = [b, lv]
 
 	var panel := PanelContainer.new()
-	var psb := StyleBoxFlat.new()
-	psb.bg_color = Color(0.05, 0.07, 0.16, 0.92)
-	psb.border_color = Color("f0c860")
-	psb.set_border_width_all(1)
-	psb.set_content_margin_all(8)
-	panel.add_theme_stylebox_override("panel", psb)
-	panel.position = Vector2(16, 272)
-	panel.size = Vector2(450, 76)
-	panel.custom_minimum_size = Vector2(450, 76)
+	panel.add_theme_stylebox_override("panel", panel_style(Color("f0c860")))
+	anchor(panel, 0, 1, 1, 1, 16, -88, -178, -12)
 	tree_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	panel.add_child(tree_info)
-	tree_screen.add_child(panel)
+	area.add_child(panel)
 
-	buy_button.position = Vector2(480, 272)
-	buy_button.custom_minimum_size = Vector2(144, 34)
+	anchor(buy_button, 1, 1, 1, 1, -166, -88, -16, -54)
 	buy_button.pressed.connect(func(): buy(selected))
-	tree_screen.add_child(buy_button)
-	var go := Button.new()
-	go.text = "다시 튕기기 ▶"
-	go.position = Vector2(480, 314)
-	go.custom_minimum_size = Vector2(144, 34)
-	go.pressed.connect(start_aim)
-	tree_screen.add_child(go)
+	area.add_child(buy_button)
+	var go := button("다시 튕기기 ▶", start_aim)
+	anchor(go, 1, 1, 1, 1, -166, -46, -16, -12)
+	go.tooltip_text = "Enter"
+	area.add_child(go)
+
+
+func _build_pause(root: Control) -> void:
+	full(pause_screen).visible = false
+	root.add_child(pause_screen)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.6)
+	pause_screen.add_child(full(dim))
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", panel_style(Color("8fa0e0")))
+	anchor(panel, 0.5, 0.5, 0.5, 0.5, -110, -100, 110, 100)
+	pause_screen.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	panel.add_child(box)
+	var title := Label.new()
+	title.text = "일시정지"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 24)
+	box.add_child(title)
+	box.add_child(button("계속하기", toggle_pause))
+	if not OS.has_feature("mobile"):
+		box.add_child(button("전체화면 (F11)", toggle_fullscreen))
+	reset_button.custom_minimum_size = Vector2(150, 34)
+	reset_button.pressed.connect(_on_reset)
+	box.add_child(reset_button)
+	if OS.has_feature("pc") and not OS.has_feature("web"):
+		box.add_child(button("게임 종료", func(): get_tree().quit()))
+
+
+func _build_title(root: Control) -> void:
+	full(title_screen)
+	title_screen.mouse_filter = Control.MOUSE_FILTER_STOP
+	title_screen.gui_input.connect(func(e): if e is InputEventMouseButton and e.pressed: close_title())
+	root.add_child(title_screen)
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.03, 0.1, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_screen.add_child(full(dim))
+	var logo := Label.new()
+	logo.text = "FLICK"
+	logo.add_theme_font_size_override("font_size", 72)
+	logo.add_theme_color_override("font_color", Color("ffe080"))
+	logo.add_theme_constant_override("outline_size", 12)
+	var sub := Label.new()
+	sub.text = "병뚜껑 튕기기"
+	sub.add_theme_font_size_override("font_size", 24)
+	var start := Label.new()
+	start.name = "Start"
+	start.text = "화면을 탭해서 시작" if touch else "클릭하거나 Enter로 시작"
+	for i in 3:
+		var l: Label = [logo, sub, start][i]
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		anchor(l, 0, 0.5, 1, 0.5, 0, [-90, -6, 60][i], 0, [-10, 24, 80][i])
+		title_screen.add_child(l)
+
+
+# ---------- screen, input, menus ----------
+
+func _layout() -> void:
+	var vs := get_viewport().get_visible_rect().size
+	# The painted backdrops are 360 px tall; scale them to fill taller screens (tablets).
+	bg_scale = vs.y / 360.0
+	bg_layer.scale = Vector2(bg_scale, bg_scale)
+	var view_w := vs.x / bg_scale
+	for t in space_tiles:
+		t[0].size = Vector2(view_w + t[1], 360.0)
+	var m := Vector4.ZERO  # left, top, right, bottom in viewport px
+	if OS.has_feature("mobile"):
+		var safe := DisplayServer.get_display_safe_area()
+		var win := Vector2(DisplayServer.window_get_size())
+		var k := vs / win
+		m = Vector4(safe.position.x * k.x, safe.position.y * k.y, (win.x - safe.end.x) * k.x, (win.y - safe.end.y) * k.y)
+	for c in safe_controls:
+		c.offset_left = m.x
+		c.offset_top = m.y
+		c.offset_right = -m.z
+		c.offset_bottom = -m.w
+
+
+func close_title() -> void:
+	if title_screen.visible:
+		title_screen.hide()
+		update_hud()
+
+
+func toggle_pause() -> void:
+	if title_screen.visible:
+		return
+	get_tree().paused = not get_tree().paused
+	pause_screen.visible = get_tree().paused
+	reset_armed = false
+	reset_button.text = "진행 초기화"
+	dragging = false
+
+
+func toggle_fullscreen() -> void:
+	var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
+func _on_reset() -> void:
+	if not reset_armed:  # two presses, so a stray tap can't wipe the save
+		reset_armed = true
+		reset_button.text = "정말 초기화? 한 번 더"
+		return
+	money = 0
+	best = 0.0
+	for id in levels:
+		levels[id] = 0
+	save_game()
+	toggle_pause()
+	start_aim()
+
+
+func _on_key(key: int) -> void:
+	if title_screen.visible:
+		if key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+			close_title()
+		return
+	match key:
+		KEY_ESCAPE, KEY_P:
+			toggle_pause()
+		KEY_F11:
+			toggle_fullscreen()
+		KEY_SPACE:
+			if state == FLY and not get_tree().paused:
+				use_fizz()
+		KEY_ENTER, KEY_KP_ENTER:
+			if state == RESULT and tree_screen.visible and not get_tree().paused:
+				start_aim()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:  # Android back button
+		if get_tree().paused or not title_screen.visible:
+			toggle_pause()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT and OS.has_feature("mobile") and not get_tree().paused and not title_screen.visible:
+		toggle_pause()
 
 
 func _on_node_pressed(id: String) -> void:
@@ -702,7 +950,7 @@ func start_aim() -> void:
 		c.trail.queue_free()
 	caps = []
 	tree_screen.hide()
-	tip.text = "뒤로 드래그해서 조준, 놓으면 튕기기"
+	tip.text = "화면을 누른 채 뒤로 당겼다 놓으면 튕겨요"
 	_place_flag()
 	update_hud()
 
@@ -714,6 +962,8 @@ func _place_flag() -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	if title_screen.visible:
+		return
 	var click: bool = e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT
 	if state == AIM and click:
 		if e.pressed:
@@ -738,6 +988,9 @@ func aim_velocity() -> Vector2:
 
 func launch() -> void:
 	var vel := aim_velocity()
+	aim_line.pct = 0.0
+	aim_line.queue_redraw()
+	hand.visible = false
 	for d in aim_dots:
 		d.visible = false
 	if vel.length() < 20.0:
@@ -757,7 +1010,7 @@ func launch() -> void:
 	last_zone = 0
 	portal_crossed = false
 	state = FLY
-	tip.text = "클릭: 탄산 분사" if fizz_left > 0 else ""
+	tip.text = ("탭" if touch else "클릭/Space") + ": 탄산 분사" if fizz_left > 0 else ""
 
 
 func use_fizz() -> void:
@@ -922,13 +1175,27 @@ func _draw_trail(c: Dictionary) -> void:
 
 
 func _update_aim() -> void:
+	# First-run hint: a ghost finger shows the pull-back gesture until the first throw lands.
+	hand.visible = best <= 0.0 and not dragging and not title_screen.visible and not get_tree().paused
+	if hand.visible:
+		var t := fposmod(Time.get_ticks_msec() * 0.0006, 1.0)
+		var from := get_viewport().get_visible_rect().size * 0.5 + Vector2(40, -10)
+		hand.position = from.lerp(from + Vector2(-70, 60), smoothstep(0.15, 0.75, t)) - Vector2(16, 4)
+		hand.modulate.a = sin(PI * t)
+	aim_line.pct = 0.0
 	if not dragging:
 		for d in aim_dots:
 			d.visible = false
 		speed_gauge.value = 0.0
+		aim_line.queue_redraw()
 		return
 	var v := aim_velocity()
 	speed_gauge.value = v.length() / Logic.value("power", levels.power)
+	aim_line.a = drag_from
+	aim_line.b = drag_to
+	aim_line.pct = speed_gauge.value
+	aim_line.dir = v.normalized()
+	aim_line.queue_redraw()
 	var start := Vector2(Logic.START_X, Logic.ground_y(Logic.START_X))
 	for i in aim_dots.size():
 		var t := (i + 1) * 0.05
@@ -948,7 +1215,7 @@ func pano_x(m: float) -> float:
 			f = lerpf(p0[1], p1[1], (m - p0[0]) / (p1[0] - p0[0]))
 			break
 	var x := f * PANO_W - 213.0  # keep the matching spot about a third into the screen
-	return clampf(x, 0.0, PANO_W - 640.0)
+	return clampf(x, 0.0, PANO_W - get_viewport().get_visible_rect().size.x / bg_scale)
 
 
 func finish() -> void:
@@ -972,8 +1239,9 @@ func finish() -> void:
 
 func update_hud() -> void:
 	var flying := state == FLY and not caps.is_empty()
-	for l in [dist_label, mult_label, bounce_label, speed_gauge, fizz_gauge]:
-		l.visible = state != RESULT
+	for l in [dist_label, mult_label, bounce_label, speed_gauge, fizz_gauge, tip, pause_btn]:
+		l.visible = state != RESULT and not title_screen.visible
+	tip.visible = tip.visible and tip.text != ""
 	if flying:
 		var lead := lead_cap()
 		var m := Logic.meters(lead.pos.x)
