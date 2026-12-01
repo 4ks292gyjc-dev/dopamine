@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://dtn0g63u3r1us"
-path="res://.godot/imported/Galmuri9.ttf-e4d34f763236389354b25c81a947fee4.fontdata"
+uid="uid://lxijgnvte2k3"
+path="res://.godot/imported/Galmuri11.ttf-00befc02eea84b42584c8dc13a997f0a.fontdata"
 
 [deps]
 
-source_file="res://fonts/Galmuri9.ttf"
-dest_files=["res://.godot/imported/Galmuri9.ttf-e4d34f763236389354b25c81a947fee4.fontdata"]
+source_file="res://fonts/Galmuri11.ttf"
+dest_files=["res://.godot/imported/Galmuri11.ttf-00befc02eea84b42584c8dc13a997f0a.fontdata"]
 
 [params]
 

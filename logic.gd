@@ -1,34 +1,40 @@
 extends RefCounted
 # Pure game rules (no nodes), so tests/test_logic.gd can run them headless.
+# Units: px on a 2D side plane, y down. main.gd maps 10 px = 1 m in 3D.
 
 const GRAVITY := 400.0
 const GROUND_Y := 150.0
 const PX_PER_M := 10.0
 const START_X := 40.0
 
-# id: [name, branch, max level, base cost]
+# id: [name, max level, base cost, parent id ("" = root)]
 const UPGRADES := {
-	"power": ["근력", "손가락", 20, 10.0],
-	"landing": ["착지 보정", "손가락", 10, 25.0],
-	"bounce": ["튕김 탄성", "손가락", 10, 40.0],
-	"fizz": ["탄산 분사", "탄산", 5, 60.0],
-	"fizz_pow": ["분사력", "탄산", 10, 120.0],
-	"sixpack": ["식스팩", "식스팩", 1, 400.0],
-	"deposit": ["보증금 단가", "식스팩", 20, 80.0],
+	"power": ["손가락 근력", 20, 10.0, ""],
+	"landing": ["착지 보정", 10, 25.0, "power"],
+	"bounce": ["튕김 탄성", 10, 40.0, "power"],
+	"fizz": ["탄산 분사", 5, 60.0, "landing"],
+	"fizz_pow": ["분사력", 10, 120.0, "fizz"],
+	"sixpack": ["식스팩", 1, 400.0, "bounce"],
+	"deposit": ["보증금 단가", 20, 80.0, "sixpack"],
 }
 
-# Course zones by distance: start m, name, friction, money per m, sky, far layer, ground, ground line
+# One continuous trip: start m, name, friction, money per m, ground height (px, never rises).
 const ZONES := [
-	[0.0, "책상", 0.35, 1.0, Color("e8c9a0"), Color("c99a6b"), Color("8a5a35"), Color("6b4226")],
-	[30.0, "교실 복도", 0.15, 2.0, Color("a8d8d0"), Color("6fa8a0"), Color("c8c8c0"), Color("909088")],
-	[100.0, "골목길", 0.25, 3.0, Color("f0a868"), Color("905050"), Color("605860"), Color("403840")],
-	[250.0, "편의점 앞", 0.20, 5.0, Color("283060"), Color("50c0a0"), Color("484858"), Color("f0e060")],
-	[500.0, "고속도로", 0.10, 10.0, Color("101020"), Color("c040a0"), Color("303038"), Color("ffffff")],
+	[0.0, "방 책상", 0.35, 1.0, 15.0],
+	[30.0, "마당", 0.30, 2.0, 0.0],
+	[100.0, "골목길", 0.25, 3.0, 0.0],
+	[250.0, "편의점 앞", 0.20, 5.0, 0.0],
+	[500.0, "고속도로", 0.10, 10.0, 0.0],
 ]
 
 
 static func cost(id: String, level: int) -> int:
-	return int(UPGRADES[id][3] * pow(1.15, level))
+	return int(UPGRADES[id][2] * pow(1.15, level))
+
+
+static func unlocked(id: String, levels: Dictionary) -> bool:
+	var parent: String = UPGRADES[id][3]
+	return parent == "" or levels[parent] > 0
 
 
 static func value(id: String, lv: int) -> float:
@@ -55,38 +61,53 @@ static func describe(id: String, lv: int) -> String:
 	return str(v)
 
 
+static func zone_index(m: float) -> int:
+	var idx := 0
+	for i in ZONES.size():
+		if m >= ZONES[i][0]:
+			idx = i
+	return idx
+
+
 static func zone_at(m: float) -> Array:
-	var z: Array = ZONES[0]
-	for zz in ZONES:
-		if m >= zz[0]:
-			z = zz
-	return z
+	return ZONES[zone_index(m)]
 
 
 static func meters(x: float) -> float:
 	return maxf(0.0, x - START_X) / PX_PER_M
 
 
+static func ground_y(x: float) -> float:
+	return GROUND_Y - zone_at(meters(x))[4]
+
+
 static func new_cap(vel: Vector2) -> Dictionary:
-	return {"pos": Vector2(START_X, GROUND_Y), "vel": vel, "state": "fly", "flipped": false}
+	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": []}
 
 
-static func step(cap: Dictionary, dt: float, lv: Dictionary) -> void:
+# Returns true on the frame the cap touches down (for effects).
+static func step(cap: Dictionary, dt: float, lv: Dictionary) -> bool:
 	if cap.state == "stop":
-		return
+		return false
 	if cap.state == "fly":
 		cap.vel.y += GRAVITY * dt
 		cap.pos += cap.vel * dt
-		if cap.pos.y >= GROUND_Y and cap.vel.y > 0.0:
-			cap.pos.y = GROUND_Y
+		var g := ground_y(cap.pos.x)
+		if cap.pos.y >= g and cap.vel.y > 0.0:
+			cap.pos.y = g
 			land(cap, value("landing", lv.landing), value("bounce", lv.bounce))
-	else:
-		var friction: float = zone_at(meters(cap.pos.x))[2]
-		cap.vel.x = maxf(0.0, cap.vel.x - friction * GRAVITY * dt)
-		cap.pos.x += cap.vel.x * dt
-		if cap.vel.x < 1.0:
-			cap.vel = Vector2.ZERO
-			cap.state = "stop"
+			cap.bounces.append(meters(cap.pos.x))
+			return true
+		return false
+	var friction: float = zone_at(meters(cap.pos.x))[2]
+	cap.vel.x = maxf(0.0, cap.vel.x - friction * GRAVITY * dt)
+	cap.pos.x += cap.vel.x * dt
+	if cap.pos.y < ground_y(cap.pos.x):  # slid off a ledge (desk edge): fall
+		cap.state = "fly"
+	elif cap.vel.x < 1.0:
+		cap.vel = Vector2.ZERO
+		cap.state = "stop"
+	return false
 
 
 static func land(cap: Dictionary, steep: float, rest: float) -> void:
