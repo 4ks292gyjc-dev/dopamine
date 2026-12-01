@@ -6,6 +6,9 @@ const Logic = preload("res://logic.gd")
 const FONT = preload("res://fonts/Galmuri11.ttf")
 const PANO = preload("res://art/panorama.png")
 const SPACE = preload("res://art/space.png")  # seamless 440 px tile
+const PORTAL_SIZE := 3.4
+const PORTAL_HOLE := Vector3(0.09, 1.51, 0.05)  # centre of the drawn oval, in portal space
+const PORTAL_AXES := Vector2(0.56, 0.93)
 const SAVE_PATH := "user://save.json"
 const S := 0.1  # logic px -> 3D metres
 const MAX_PULL := 80.0
@@ -68,7 +71,6 @@ var pano := TextureRect.new()
 var space_layer := Control.new()
 var space_tiles: Array = []  # [TextureRect, tile width, px scrolled per metre]
 var portal := Node3D.new()
-var portal_disc: MeshInstance3D
 var portal_crossed := false
 var flash := ColorRect.new()
 var aim_dots: Array = []
@@ -315,38 +317,32 @@ func star_tile(seed_: int, count: int, c: Color) -> ImageTexture:
 
 
 func _build_portal() -> void:
-	portal.position = Vector3(bx(Logic.PORTAL_M), 1.5, -0.1)
-	portal.rotation.y = -0.55  # turned a little toward the camera so the ring reads as a doorway
+	# Pixel-art gate drawn in a three-quarter view (art/portal_gate.png); portal.gdshader spins the
+	# vortex inside its oval hole. The quad faces the camera so the drawn angle reads correctly.
+	portal.position = Vector3(bx(Logic.PORTAL_M), 0.0, -0.3)
 	add_child(portal)
-	var ring := TorusMesh.new()
-	ring.inner_radius = 1.3
-	ring.outer_radius = 1.5
-	ring.rings = 32
-	ring.ring_segments = 8
-	var r := add_mesh(portal, ring, Color("7ae8ff"), Vector3.ZERO, Vector3(0, 0, PI / 2))
-	r.material_override = mat(Color("7ae8ff"), true)
-	var disc := CylinderMesh.new()
-	disc.top_radius = 1.3
-	disc.bottom_radius = 1.3
-	disc.height = 0.02
-	disc.radial_segments = 24
-	portal_disc = add_mesh(portal, disc, Color.WHITE, Vector3.ZERO, Vector3(0, 0, PI / 2))
-	var dm := StandardMaterial3D.new()
-	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	dm.albedo_color = Color(0.75, 0.35, 1.0, 0.6)
-	dm.cull_mode = BaseMaterial3D.CULL_DISABLED
-	portal_disc.material_override = dm
-	for i in 10:  # sparks orbiting the ring
-		var spark := box(portal, Vector3(0.08, 0.08, 0.08), Color.WHITE, Vector3.ZERO)
-		spark.material_override = mat(Color("ffe0ff"), true)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(PORTAL_SIZE, PORTAL_SIZE)
+	var sm := ShaderMaterial.new()
+	sm.shader = preload("res://portal.gdshader")
+	sm.set_shader_parameter("gate", preload("res://art/portal_gate.png"))
+	sm.set_shader_parameter("vortex", preload("res://art/portal_vortex.png"))
+	var gate := MeshInstance3D.new()
+	gate.mesh = quad
+	gate.material_override = sm
+	gate.position.y = PORTAL_SIZE * 0.42  # the drawn feet sit 8% above the image bottom
+	gate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	portal.add_child(gate)
+	for i in 14:  # sparks spiralling into the hole
+		var spark := box(portal, Vector3(0.06, 0.06, 0.02), Color.WHITE, Vector3.ZERO)
+		spark.material_override = mat([Color("ffffff"), Color("8ae8ff"), Color("ff8af0")][i % 3], true)
 		spark.name = "Spark%d" % i
 	var glow := OmniLight3D.new()
+	glow.name = "Glow"
 	glow.light_color = Color("b070ff")
-	glow.light_energy = 3.0
-	glow.omni_range = 5.0
+	glow.omni_range = 6.0
+	glow.position = PORTAL_HOLE + Vector3(0, 0, 0.8)
 	portal.add_child(glow)
-	label3d(portal, "??? 포탈", Vector3(0, 1.95, 0), 16, Color("e0c0ff")).rotation.y = 0.55
 
 
 func _update_chunks(center_m: float) -> void:
@@ -855,10 +851,14 @@ func _process(dt: float) -> void:
 	pano.visible = space_a < 1.0
 	for t in space_tiles:
 		t[0].position.x = -round(fposmod(maxf(0.0, m - Logic.PORTAL_M) * t[2], t[1]))
-	portal_disc.rotate_object_local(Vector3.UP, dt * 2.5)
-	for i in 10:
-		var a := TAU * i / 10.0 + Time.get_ticks_msec() * 0.002
-		portal.get_node("Spark%d" % i).position = Vector3(0, sin(a) * 1.65, cos(a) * 1.65)
+	var tsec := Time.get_ticks_msec() * 0.001
+	for i in 14:
+		var k := fposmod(tsec * 0.45 + i / 14.0, 1.0)  # 0 = rim, 1 = swallowed
+		var a := i * 2.4 + k * 5.0
+		var sp: Node3D = portal.get_node("Spark%d" % i)
+		sp.position = PORTAL_HOLE + Vector3(cos(a) * PORTAL_AXES.x * 1.5, sin(a) * PORTAL_AXES.y * 1.3, 0.0) * (1.0 - k)
+		sp.scale = Vector3.ONE * (1.0 - k * 0.7)
+	portal.get_node("Glow").light_energy = 2.5 + sin(tsec * 3.0)
 
 	for c in caps:
 		var p := cap_pos3(c)

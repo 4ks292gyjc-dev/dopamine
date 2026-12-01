@@ -29,6 +29,7 @@
 - `tests/test_logic.gd`: 규칙 테스트. `godot --headless --script res://tests/test_logic.gd`로 실행합니다.
 - `art/panorama.png`: 전체 여정 배경. Higgsfield(Nano Banana 2.1)로 생성한 뒤 640×360 기준으로 축소하고 128색으로 줄였습니다.
 - `art/space.png`: 우주 배경 타일. Higgsfield(Z Image)로 생성한 뒤 끝과 시작을 섞어 끊김 없이 반복되게 만들었습니다. 위에 코드로 그린 별 레이어 두 겹이 다른 속도로 흐릅니다.
+- `art/portal_gate.png`, `art/portal_vortex.png`, `portal.gdshader`: 대각선 시점의 도트 포탈 게이트(Higgsfield Seedream 5.5, 투명 배경)와 소용돌이(Z Image). 셰이더가 게이트 구멍 안의 소용돌이를 128px 격자에 맞춰 회전시킵니다.
 - `art/icon_*.png`: 강화 아이콘. Higgsfield(Z Image)로 생성한 뒤 32×32로 잘라 만들었습니다.
 - `fonts/Galmuri11.ttf`: 한글 도트 폰트 [Galmuri](https://github.com/quiple/galmuri) (SIL OFL 1.1, `fonts/Galmuri-OFL.md`)
 
