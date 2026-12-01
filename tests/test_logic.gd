@@ -41,6 +41,8 @@ func _init() -> void:
 	check(Logic.money(40.0, 0) == 30 + 20, "yard pays x2")
 	check(Logic.money(10.0, 10) == 20, "deposit multiplier")
 	check(Logic.zone_at(0.0)[1] == "방 책상" and Logic.zone_at(120.0)[1] == "골목길", "zone lookup")
+	check(Logic.zone_at(Logic.PORTAL_M + 5000.0)[1] == "우주", "space is endless past the portal")
+	check(Logic.money(810.0, 0) - Logic.money(800.0, 0) == 200, "space pays x20")
 	for i in range(1, Logic.ZONES.size()):
 		check(Logic.ZONES[i][4] <= Logic.ZONES[i - 1][4], "ground height never rises")
 

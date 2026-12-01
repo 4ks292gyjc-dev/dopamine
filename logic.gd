@@ -25,7 +25,9 @@ const ZONES := [
 	[100.0, "골목길", 0.25, 3.0, 0.0],
 	[250.0, "편의점 앞", 0.20, 5.0, 0.0],
 	[500.0, "고속도로", 0.10, 10.0, 0.0],
+	[800.0, "우주", 0.05, 20.0, 0.0],  # entered through the portal at the end of the highway; endless
 ]
+const PORTAL_M := 800.0
 
 
 static func cost(id: String, level: int) -> int:

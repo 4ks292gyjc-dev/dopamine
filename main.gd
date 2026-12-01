@@ -5,6 +5,7 @@ extends Node3D
 const Logic = preload("res://logic.gd")
 const FONT = preload("res://fonts/Galmuri11.ttf")
 const PANO = preload("res://art/panorama.png")
+const SPACE = preload("res://art/space.png")  # seamless 440 px tile
 const SAVE_PATH := "user://save.json"
 const S := 0.1  # logic px -> 3D metres
 const MAX_PULL := 80.0
@@ -20,6 +21,7 @@ const LOOK := [
 	[Color("55505a"), Color("ff9a5a"), 1.05, Color("a07090")],
 	[Color("6e6e7c"), Color("a8bcff"), 0.55, Color("4a5a90")],
 	[Color("2e2e38"), Color("8a90ff"), 0.40, Color("342a5a")],
+	[Color("9a80ff"), Color("d0d8ff"), 0.90, Color("6a4ab0")],
 ]
 const BLEND_M := 6.0
 # art/panorama.png is one continuous painting of the whole trip. Anchors: course metre -> fraction
@@ -63,6 +65,12 @@ var cam := Camera3D.new()
 var sun := DirectionalLight3D.new()
 var env := Environment.new()
 var pano := TextureRect.new()
+var space_layer := Control.new()
+var space_tiles: Array = []  # [TextureRect, tile width, px scrolled per metre]
+var portal := Node3D.new()
+var portal_disc: MeshInstance3D
+var portal_crossed := false
+var flash := ColorRect.new()
 var aim_dots: Array = []
 var flag := Node3D.new()
 var flag_label := Label3D.new()
@@ -241,7 +249,21 @@ func _build_world() -> void:
 	pano.texture = PANO
 	pano.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	bg.add_child(pano)
+	# Space after the portal: a nebula tile plus two procedural star layers, all wrapping forever.
+	space_layer.modulate.a = 0.0
+	bg.add_child(space_layer)
+	for layer in [[SPACE, 1.0], [star_tile(11, 90, Color(0.7, 0.75, 1.0, 0.7)), 2.5], [star_tile(23, 40, Color.WHITE), 6.0]]:
+		var tr := TextureRect.new()
+		tr.texture = layer[0]
+		tr.stretch_mode = TextureRect.STRETCH_TILE
+		tr.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+		tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		var w: float = layer[0].get_width()
+		tr.size = Vector2(640.0 + w, 360.0)
+		space_layer.add_child(tr)
+		space_tiles.append([tr, w, layer[1]])
 	add_child(bg)
+	_build_portal()
 
 	# The painting is the scenery. In 3D only the desk top is solid: the cap starts on it and drops
 	# off at the window; past that the cap runs along the painted floor.
@@ -278,6 +300,55 @@ func _build_world() -> void:
 		aim_dots.append(d)
 
 
+func star_tile(seed_: int, count: int, c: Color) -> ImageTexture:
+	var img := Image.create(320, 360, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_
+	for i in count:
+		var x := rng.randi_range(1, 318)
+		var y := rng.randi_range(1, 300)
+		img.set_pixel(x, y, c)
+		if rng.randf() < 0.15:  # a few bigger twinkles
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				img.set_pixel(x + d.x, y + d.y, Color(c, c.a * 0.5))
+	return ImageTexture.create_from_image(img)
+
+
+func _build_portal() -> void:
+	portal.position = Vector3(bx(Logic.PORTAL_M), 1.5, -0.1)
+	portal.rotation.y = -0.55  # turned a little toward the camera so the ring reads as a doorway
+	add_child(portal)
+	var ring := TorusMesh.new()
+	ring.inner_radius = 1.3
+	ring.outer_radius = 1.5
+	ring.rings = 32
+	ring.ring_segments = 8
+	var r := add_mesh(portal, ring, Color("7ae8ff"), Vector3.ZERO, Vector3(0, 0, PI / 2))
+	r.material_override = mat(Color("7ae8ff"), true)
+	var disc := CylinderMesh.new()
+	disc.top_radius = 1.3
+	disc.bottom_radius = 1.3
+	disc.height = 0.02
+	disc.radial_segments = 24
+	portal_disc = add_mesh(portal, disc, Color.WHITE, Vector3.ZERO, Vector3(0, 0, PI / 2))
+	var dm := StandardMaterial3D.new()
+	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dm.albedo_color = Color(0.75, 0.35, 1.0, 0.6)
+	dm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	portal_disc.material_override = dm
+	for i in 10:  # sparks orbiting the ring
+		var spark := box(portal, Vector3(0.08, 0.08, 0.08), Color.WHITE, Vector3.ZERO)
+		spark.material_override = mat(Color("ffe0ff"), true)
+		spark.name = "Spark%d" % i
+	var glow := OmniLight3D.new()
+	glow.light_color = Color("b070ff")
+	glow.light_energy = 3.0
+	glow.omni_range = 5.0
+	portal.add_child(glow)
+	label3d(portal, "??? 포탈", Vector3(0, 1.95, 0), 16, Color("e0c0ff")).rotation.y = 0.55
+
+
 func _update_chunks(center_m: float) -> void:
 	var c0 := int(floor((center_m - 30.0) / CHUNK))
 	var c1 := int(floor((center_m + 50.0) / CHUNK))
@@ -303,6 +374,10 @@ func _make_chunk(c: int) -> Node3D:
 		box(n, Vector3(0.03, 0.12 if m % 10 == 0 else 0.06, 0.02), Color(1, 1, 1, 1), Vector3(x, h - 0.06, FRONT + 0.01))
 		if m % 10 == 0 and m >= 0:
 			label3d(n, "%dm" % m, Vector3(x + 0.05, h - 0.3, FRONT + 0.02), 12)
+	if float(c * CHUNK) >= Logic.PORTAL_M:
+		for z in [-1.0, FRONT]:
+			var rail := box(n, Vector3(CHUNK, 0.015, 0.03), Color.WHITE, Vector3(bx(c * CHUNK + CHUNK / 2.0), 0.0, z))
+			rail.material_override = mat(Color("60e0ff"), true)
 	var m := float(c * CHUNK) + rng.randf_range(0.0, 2.0)
 	while m < (c + 1) * CHUNK:
 		var zi := Logic.zone_index(maxf(m, 0.0))
@@ -358,6 +433,22 @@ func _make_prop(p: Node3D, zone: int, rng: RandomNumberGenerator, small: bool) -
 				2: box(p, Vector3(0.4, 0.01, 0.18), Color("ffffff"), Vector3(0, 0.01, 0))
 				3:
 					cyl(p, 0.015, 0.6, Color("ff5080"), Vector3(0, 0.02, 0), Vector3(0, 0, PI / 2))  # straw
+		5:  # space
+			match k:
+				0, 1:
+					var a := ball(p, rng.randf_range(0.12, 0.3), Color("8a7a70").darkened(rng.randf() * 0.4), Vector3(0, rng.randf_range(0.2, 1.5), 0), Vector3(1.2, 0.8, 1.0))
+					a.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)
+				2:
+					var cr := box(p, Vector3(0.12, 0.4, 0.12), Color("c080ff"), Vector3(0, 0.2, 0), Vector3(0, 0, 0.4))
+					cr.material_override = mat(Color("c890ff"), true)
+				3:
+					if small or rng.randf() < 0.75:  # planets stay rare
+						box(p, Vector3(0.1, 0.1, 0.1), Color("d0d0e0"), Vector3(0, 0.8, 0))
+						box(p, Vector3(0.5, 0.02, 0.15), Color("4060c0"), Vector3(0, 0.8, 0))  # tiny satellite
+					else:
+						var planet := ball(p, rng.randf_range(5.0, 9.0), [Color("e08a50"), Color("50a0e0"), Color("c060c0")][rng.randi_range(0, 2)], Vector3(0, 9.0, -90.0 - p.position.z))
+						planet.mesh.radial_segments = 32
+						planet.mesh.rings = 16
 		_:  # highway
 			if small or k < 2:
 				box(p, Vector3(0.16, 0.08, 0.1), Color("ffd020"), Vector3(0, 0.04, 0))
@@ -474,6 +565,10 @@ func _build_ui() -> void:
 	fizz_gauge.fill = Color("8ae8ff")
 	root.add_child(fizz_gauge)
 
+	flash.color = Color(1, 1, 1, 0)
+	flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(flash)
 	_build_tree(root)
 
 
@@ -664,6 +759,7 @@ func launch() -> void:
 	fizz_max = int(Logic.value("fizz", levels.fizz))
 	fizz_left = fizz_max
 	last_zone = 0
+	portal_crossed = false
 	state = FLY
 	tip.text = "클릭: 탄산 분사" if fizz_left > 0 else ""
 
@@ -754,6 +850,15 @@ func _process(dt: float) -> void:
 	env.ambient_light_color = look(m, 3)
 	env.ambient_light_energy = 0.9
 	pano.position.x = -round(pano_x(m))
+	var space_a := smoothstep(Logic.PORTAL_M - 2.0, Logic.PORTAL_M + 2.0, m)
+	space_layer.modulate.a = space_a
+	pano.visible = space_a < 1.0
+	for t in space_tiles:
+		t[0].position.x = -round(fposmod(maxf(0.0, m - Logic.PORTAL_M) * t[2], t[1]))
+	portal_disc.rotate_object_local(Vector3.UP, dt * 2.5)
+	for i in 10:
+		var a := TAU * i / 10.0 + Time.get_ticks_msec() * 0.002
+		portal.get_node("Spark%d" % i).position = Vector3(0, sin(a) * 1.65, cos(a) * 1.65)
 
 	for c in caps:
 		var p := cap_pos3(c)
@@ -881,6 +986,11 @@ func update_hud() -> void:
 			lines.append("· %.1f m" % b)
 		bounce_label.text = "\n".join(lines)
 		speed_gauge.value = lead.vel.length() / (Logic.value("power", levels.power) * 1.6)
+		if m >= Logic.PORTAL_M and not portal_crossed:
+			portal_crossed = true
+			var fl := create_tween()
+			fl.tween_property(flash, "color:a", 1.0, 0.08)
+			fl.tween_property(flash, "color:a", 0.0, 0.7)
 		if zi != last_zone:
 			last_zone = zi
 			banner.text = "%s  ·  보증금 x%d" % [z[1], z[3]]
