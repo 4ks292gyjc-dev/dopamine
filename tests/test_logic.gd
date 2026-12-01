@@ -6,8 +6,15 @@ const Logic = preload("res://logic.gd")
 var fails := 0
 
 
+func levels0() -> Dictionary:
+	var l := {}
+	for id in Logic.UPGRADES:
+		l[id] = 0
+	return l
+
+
 func _init() -> void:
-	var lv := {"landing": 0, "bounce": 0}
+	var lv := levels0()
 
 	check(Logic.cost("power", 0) == 10, "first upgrade costs 10")
 	check(Logic.cost("power", 5) > Logic.cost("power", 4), "cost grows")
@@ -21,36 +28,67 @@ func _init() -> void:
 	check(Logic.meters(cap.pos.x) > 1.0 and cap.bounces.size() > 0, "travels and records bounces")
 
 	# Sliding off the desk edge (30 m) drops the cap to the yard below.
-	var s := {"pos": Vector2(Logic.START_X + 299, Logic.GROUND_Y - 15.0), "vel": Vector2(80, 0), "state": "slide", "flipped": false, "bounces": []}
+	var s := Logic.new_cap(Vector2(80, 0))
+	s.pos = Vector2(Logic.px(29.9), Logic.GROUND_Y - 15.0)
+	s.state = "slide"
 	for i in 600:
 		Logic.step(s, 1.0 / 60.0, lv)
 	check(s.pos.y == Logic.GROUND_Y, "falls off the desk onto the yard")
 
 	# Near-vertical drop flips the cap and stops it on the spot.
-	var steep := {"pos": Vector2(100, Logic.GROUND_Y), "vel": Vector2(10, 200), "state": "fly", "flipped": false, "bounces": []}
+	var steep := Logic.new_cap(Vector2(10, 200))
+	steep.pos.y = Logic.GROUND_Y
 	Logic.land(steep, Logic.value("landing", 0), 0.4)
 	check(steep.flipped and steep.state == "stop", "steep landing flips")
 
 	# Fizz relaunches a sliding cap but not a stopped one.
-	var f := {"pos": Vector2(100, Logic.GROUND_Y), "vel": Vector2(50, 0), "state": "slide", "flipped": false, "bounces": []}
+	var f := Logic.new_cap(Vector2(50, 0))
+	f.state = "slide"
 	check(Logic.fizz(f, 60.0) and f.state == "fly" and f.vel.x == 110.0, "fizz relaunches")
 	check(not Logic.fizz(steep, 60.0), "fizz ignores stopped cap")
 
-	# Zones: 0-30m pays x1, 30-100m pays x2; ground never rises (no walls to hit).
+	# Obstacles slow a cap that runs into them, once each.
+	var obs: Array = Logic.obstacles_in(40.0, 2000.0)
+	check(obs.size() > 10, "course has obstacles")
+	var o: Array = obs[0]
+	var r := Logic.new_cap(Vector2(300, 0))
+	r.pos = Vector2(Logic.px(o[0] - 0.2), Logic.ground_y(Logic.px(o[0])))
+	r.state = "slide"
+	var hit := false
+	for i in 30:
+		hit = Logic.step(r, 1.0 / 60.0, lv) == "hit" or hit
+	check(hit and r.vel.x < 300.0 * Logic.value("armor", 0) + 1.0, "obstacle slows the cap")
+	check(Logic.obstacles_in(25.0, 35.0).is_empty(), "no obstacles at the window")
+
+	# Without the key the portal stops the cap; with it the cap goes through.
+	var p := Logic.new_cap(Vector2(400, 0))
+	p.pos = Vector2(Logic.px(Logic.PORTAL_M - 0.5), Logic.GROUND_Y - 20.0)
+	check(Logic.step(p, 1.0 / 30.0, lv) == "portal" and p.blocked, "closed portal blocks")
+	var key := levels0()
+	key.portal_key = 1
+	var q := Logic.new_cap(Vector2(400, 0))
+	q.pos = Vector2(Logic.px(Logic.PORTAL_M - 0.5), Logic.GROUND_Y - 20.0)
+	Logic.step(q, 1.0 / 30.0, key)
+	check(Logic.meters(q.pos.x) > Logic.PORTAL_M, "key opens the portal")
+
+	# Zones: 0-30m pays x1, 30-150m pays x2; ground never rises (no walls to hit).
 	check(Logic.money(10.0, 0) == 10, "desk pays x1")
 	check(Logic.money(40.0, 0) == 30 + 20, "yard pays x2")
 	check(Logic.money(10.0, 10) == 20, "deposit multiplier")
-	check(Logic.zone_at(0.0)[1] == "방 책상" and Logic.zone_at(120.0)[1] == "골목길", "zone lookup")
-	check(Logic.zone_at(Logic.PORTAL_M + 5000.0)[1] == "우주", "space is endless past the portal")
-	check(Logic.money(810.0, 0) - Logic.money(800.0, 0) == 200, "space pays x20")
+	check(Logic.money(10.0, 0, 10, 10) == 15, "bounce bonus")
+	check(Logic.zone_at(0.0)[1] == "방 책상" and Logic.zone_at(200.0)[1] == "골목길", "zone lookup")
+	check(Logic.zone_at(Logic.PORTAL_M + 1.0)[1] == "우주" and Logic.zone_at(99999.0)[1] == "차원의 틈", "space and the endless rift")
 	for i in range(1, Logic.ZONES.size()):
 		check(Logic.ZONES[i][4] <= Logic.ZONES[i - 1][4], "ground height never rises")
 
-	# Tech tree: children unlock once the parent has a level.
-	var levels := {"power": 0, "landing": 0, "bounce": 0, "fizz": 0, "fizz_pow": 0, "sixpack": 0, "deposit": 0}
+	# Tech tree: children unlock once the parent has a level; every parent exists.
+	var levels := levels0()
 	check(Logic.unlocked("power", levels) and not Logic.unlocked("landing", levels), "root open, child locked")
 	levels.power = 1
-	check(Logic.unlocked("landing", levels) and not Logic.unlocked("fizz", levels), "child opens after parent")
+	check(Logic.unlocked("landing", levels) and not Logic.unlocked("fizz_pow", levels), "child opens after parent")
+	for id in Logic.UPGRADES:
+		var parent: String = Logic.UPGRADES[id][3]
+		check(parent == "" or Logic.UPGRADES.has(parent), "parent of %s exists" % id)
 
 	print("FAILED: %d" % fails if fails else "ALL TESTS PASSED")
 	quit(1 if fails else 0)

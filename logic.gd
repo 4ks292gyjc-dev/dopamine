@@ -6,32 +6,49 @@ const GRAVITY := 400.0
 const GROUND_Y := 150.0
 const PX_PER_M := 10.0
 const START_X := 40.0
+const PORTAL_M := 1500.0
+const DRAG := 0.00025  # air drag per px of speed, so speed and distance cannot run away
 
-# id: [name, max level, base cost, parent id ("" = root)]
+# id: [name, max level, base cost, parent id ("" = root), cost growth per level]
 const UPGRADES := {
-	"power": ["손가락 근력", 20, 10.0, ""],
-	"landing": ["착지 보정", 10, 25.0, "power"],
-	"bounce": ["튕김 탄성", 10, 40.0, "power"],
-	"fizz": ["탄산 분사", 5, 60.0, "landing"],
-	"fizz_pow": ["분사력", 10, 120.0, "fizz"],
-	"sixpack": ["식스팩", 1, 400.0, "bounce"],
-	"deposit": ["보증금 단가", 20, 80.0, "sixpack"],
+	"power": ["손가락 근력", 100, 10.0, "", 1.21],
+	"landing": ["착지 보정", 10, 40.0, "power", 1.45],
+	"deposit": ["보증금 단가", 100, 50.0, "power", 1.24],
+	"bounce": ["튕김 탄성", 12, 60.0, "power", 1.45],
+	"armor": ["강철 뚜껑", 10, 300.0, "landing", 1.50],
+	"fizz": ["탄산 분사", 10, 250.0, "power", 1.80],
+	"collector": ["튕김 보너스", 15, 800.0, "deposit", 1.45],
+	"sixpack": ["식스팩", 5, 2000.0, "collector", 3.50],
+	"slick": ["왁스 코팅", 12, 200.0, "bounce", 1.45],
+	"spin": ["백스핀", 8, 4000.0, "armor", 1.60],
+	"fizz_pow": ["분사력", 80, 500.0, "fizz", 1.22],
+	"air": ["공기역학", 15, 3000.0, "slick", 1.50],
+	"fizz_lift": ["거품 부양", 8, 1500.0, "fizz_pow", 1.50],
+	"portal_key": ["차원 열쇠", 1, 400000.0, "fizz_lift", 1.0],
 }
 
-# One continuous trip: start m, name, friction, money per m, ground height (px, never rises).
+# One continuous trip: start m, name, friction, money per m, ground height (px, never rises),
+# gravity scale, air drag scale (thin or no air past the portal).
 const ZONES := [
-	[0.0, "방 책상", 0.35, 1.0, 15.0],
-	[30.0, "마당", 0.30, 2.0, 0.0],
-	[100.0, "골목길", 0.25, 3.0, 0.0],
-	[250.0, "편의점 앞", 0.20, 5.0, 0.0],
-	[500.0, "고속도로", 0.10, 10.0, 0.0],
-	[800.0, "우주", 0.05, 20.0, 0.0],  # entered through the portal at the end of the highway; endless
+	[0.0, "방 책상", 0.30, 1.0, 15.0, 1.0, 1.0],
+	[30.0, "마당", 0.30, 2.0, 0.0, 1.0, 1.0],
+	[130.0, "골목길", 0.25, 3.0, 0.0, 1.0, 1.0],
+	[400.0, "편의점 앞", 0.20, 5.0, 0.0, 1.0, 1.0],
+	[800.0, "고속도로", 0.14, 6.0, 0.0, 1.0, 1.0],
+	[PORTAL_M, "우주", 0.12, 20.0, 0.0, 0.7, 0.45],
+	[2400.0, "소행성대", 0.14, 45.0, 0.0, 0.7, 0.55],
+	[3100.0, "외계 행성", 0.20, 100.0, 0.0, 0.8, 0.7],
+	[3700.0, "크리스탈 협곡", 0.18, 200.0, 0.0, 0.8, 0.65],
+	[4200.0, "차원의 틈", 0.14, 400.0, 0.0, 0.7, 0.5],  # endless
 ]
-const PORTAL_M := 800.0
+const OBSTACLE_BLOCK := 40.0
+const QUIET := [[24.0, 36.0], [PORTAL_M - 15.0, PORTAL_M + 10.0]]  # no obstacles at the window or the portal
+
+static var _obstacle_cache := {}
 
 
 static func cost(id: String, level: int) -> int:
-	return int(UPGRADES[id][2] * pow(1.15, level))
+	return int(UPGRADES[id][2] * pow(UPGRADES[id][4], level))
 
 
 static func unlocked(id: String, levels: Dictionary) -> bool:
@@ -41,13 +58,20 @@ static func unlocked(id: String, levels: Dictionary) -> bool:
 
 static func value(id: String, lv: int) -> float:
 	match id:
-		"power": return 160.0 * (1.0 + 0.12 * lv)  # launch speed (px/s) at full pull
-		"landing": return 1.2 + 0.12 * lv  # vy/vx above this slows the cap; above 2x it flips
-		"bounce": return 0.40 + 0.03 * lv
+		"power": return 180.0 * (1.0 + 0.1 * lv)  # launch speed (px/s) at full pull
+		"landing": return 1.2 + 0.1 * lv  # vy/vx above this slows the cap; above 2x it flips
+		"deposit": return 1.0 + 0.1 * lv
+		"bounce": return 0.40 + 0.025 * lv
+		"armor": return 0.5 + 0.045 * lv  # share of speed kept when hitting an obstacle
 		"fizz": return float(lv)  # boosts per throw
-		"fizz_pow": return 60.0 * (1.0 + 0.15 * lv)
+		"collector": return 0.005 * lv  # extra money per bounce
 		"sixpack": return 1.0 + lv  # caps per throw
-		"deposit": return 1.0 + 0.10 * lv
+		"slick": return 1.0 - 0.06 * lv  # slide friction scale
+		"spin": return 0.9 + 0.008 * lv  # speed kept on a clean landing
+		"fizz_pow": return 50.0 * (1.0 + 0.12 * lv)
+		"air": return 1.0 - 0.04 * lv  # air drag scale
+		"fizz_lift": return 0.3 + 0.05 * lv  # upward kick per fizz, relative to its push
+		"portal_key": return float(lv)
 	return 0.0
 
 
@@ -57,9 +81,13 @@ static func describe(id: String, lv: int) -> String:
 		"power", "fizz_pow": return "x%.2f" % (v / value(id, 0))
 		"deposit": return "x%.2f" % v
 		"landing": return "%.2f" % v
-		"bounce": return "%d%%" % int(round(v * 100))
+		"bounce", "armor", "spin": return "%d%%" % int(round(v * 100))
+		"slick", "air": return "%d%%" % int(round((1.0 - v) * 100)) + " 감소"
+		"collector": return "+%.1f%%/튕김" % (v * 100)
 		"fizz": return "%d회" % int(v)
 		"sixpack": return "%d개" % int(v)
+		"fizz_lift": return "x%.1f" % v
+		"portal_key": return "포탈 열림" if lv > 0 else "포탈 닫힘"
 	return str(v)
 
 
@@ -79,67 +107,116 @@ static func meters(x: float) -> float:
 	return maxf(0.0, x - START_X) / PX_PER_M
 
 
+static func px(m: float) -> float:
+	return START_X + m * PX_PER_M
+
+
 static func ground_y(x: float) -> float:
 	return GROUND_Y - zone_at(meters(x))[4]
 
 
+# Obstacles across the lane: [start m, width m, height px]. Deterministic per 40 m block,
+# denser and taller further along.
+static func obstacles_in(m0: float, m1: float) -> Array:
+	var out := []
+	for b in range(int(floor(m0 / OBSTACLE_BLOCK)), int(floor(m1 / OBSTACLE_BLOCK)) + 1):
+		if not _obstacle_cache.has(b):
+			var list := []
+			var rng := RandomNumberGenerator.new()
+			rng.seed = b * 9973 + 7
+			var zi := zone_index(b * OBSTACLE_BLOCK)
+			for i in (1 if rng.randf() < 0.5 + 0.05 * mini(zi, 6) else 0):
+				var m := b * OBSTACLE_BLOCK + rng.randf_range(2.0, OBSTACLE_BLOCK - 2.0)
+				var quiet := m < 6.0
+				for q in QUIET:
+					quiet = quiet or (m > q[0] and m < q[1])
+				if not quiet:
+					list.append([m, rng.randf_range(0.3, 0.8), rng.randf_range(2.0, 3.0 + zi * 0.4)])
+			_obstacle_cache[b] = list
+		for o in _obstacle_cache[b]:
+			if o[0] + o[1] >= m0 and o[0] <= m1:
+				out.append(o)
+	return out
+
+
 static func new_cap(vel: Vector2) -> Dictionary:
-	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": []}
+	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": [], "hit": {}, "blocked": false}
 
 
-# Returns true on the frame the cap touches down (for effects).
-static func step(cap: Dictionary, dt: float, lv: Dictionary) -> bool:
+# Advances one cap. Returns "land", "hit" (obstacle), "portal" (bounced off a closed portal) or "".
+static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 	if cap.state == "stop":
-		return false
+		return ""
+	var m0 := meters(cap.pos.x)
+	var zone := zone_at(m0)
+	var event := ""
 	if cap.state == "fly":
-		cap.vel.y += GRAVITY * dt
+		cap.vel.y += GRAVITY * zone[5] * dt
+		cap.vel.x -= DRAG * zone[6] * value("air", lv.air) * cap.vel.x * absf(cap.vel.x) * dt
 		cap.pos += cap.vel * dt
 		var g := ground_y(cap.pos.x)
 		if cap.pos.y >= g and cap.vel.y > 0.0:
 			cap.pos.y = g
-			land(cap, value("landing", lv.landing), value("bounce", lv.bounce))
+			land(cap, value("landing", lv.landing), value("bounce", lv.bounce), value("spin", lv.spin))
 			cap.bounces.append(meters(cap.pos.x))
-			return true
-		return false
-	var friction: float = zone_at(meters(cap.pos.x))[2]
-	cap.vel.x = maxf(0.0, cap.vel.x - friction * GRAVITY * dt)
-	cap.pos.x += cap.vel.x * dt
-	if cap.pos.y < ground_y(cap.pos.x):  # slid off a ledge (desk edge): fall
-		cap.state = "fly"
-	elif cap.vel.x < 1.0:
+			event = "land"
+	else:
+		var decel: float = zone[2] * value("slick", lv.slick) * GRAVITY * zone[5] + DRAG * zone[6] * value("air", lv.air) * cap.vel.x * cap.vel.x
+		cap.vel.x = maxf(0.0, cap.vel.x - decel * dt)
+		cap.pos.x += cap.vel.x * dt
+		if cap.pos.y < ground_y(cap.pos.x):  # slid off a ledge (desk edge): fall
+			cap.state = "fly"
+		elif cap.vel.x < 1.0:
+			cap.vel = Vector2.ZERO
+			cap.state = "stop"
+
+	var m1 := meters(cap.pos.x)
+	if m0 < PORTAL_M and m1 >= PORTAL_M and lv.portal_key == 0:
+		cap.pos.x = px(PORTAL_M) - 4.0
 		cap.vel = Vector2.ZERO
 		cap.state = "stop"
-	return false
+		cap.blocked = true
+		return "portal"
+	var height: float = ground_y(cap.pos.x) - cap.pos.y
+	for o in obstacles_in(m0, m1):
+		if not cap.hit.has(o[0]) and height < o[2] and m1 >= o[0]:
+			cap.hit[o[0]] = true
+			cap.vel.x *= value("armor", lv.armor)
+			cap.vel.y = minf(cap.vel.y, -40.0 - cap.vel.x * 0.15)  # knocked up a little
+			cap.state = "fly"
+			event = "hit"
+	return event
 
 
-static func land(cap: Dictionary, steep: float, rest: float) -> void:
+static func land(cap: Dictionary, steep: float, rest: float, keep := 0.9) -> void:
 	var ratio: float = cap.vel.y / maxf(cap.vel.x, 1.0)
 	if ratio > steep * 2.0:  # way too steep: flips upside down and stops dead
 		cap.vel = Vector2.ZERO
 		cap.state = "stop"
 		cap.flipped = true
 		return
-	cap.vel.x *= 0.9 if ratio <= steep else 0.55
+	cap.vel.x *= keep if ratio <= steep else 0.55
 	cap.vel.y = -cap.vel.y * rest
 	if absf(cap.vel.y) < 40.0:
 		cap.vel.y = 0.0
 		cap.state = "slide"
 
 
-static func fizz(cap: Dictionary, power: float) -> bool:
+static func fizz(cap: Dictionary, power: float, lift := 0.5) -> bool:
 	if cap.state == "stop":
 		return false
 	cap.vel.x += power
-	cap.vel.y = minf(cap.vel.y, -power * 0.5)
+	cap.vel.y = minf(cap.vel.y, -power * lift)
 	cap.state = "fly"
 	return true
 
 
-# Each metre pays the rate of the zone it lies in, so far zones are worth more.
-static func money(dist_m: float, deposit_lv: int) -> int:
+# Each metre pays the rate of the zone it lies in; bounces add the collector bonus.
+static func money(dist_m: float, deposit_lv: int, bounces := 0, collector_lv := 0) -> int:
 	var total := 0.0
 	for i in ZONES.size():
 		var a: float = ZONES[i][0]
 		var b: float = ZONES[i + 1][0] if i + 1 < ZONES.size() else INF
 		total += maxf(0.0, minf(dist_m, b) - a) * ZONES[i][3]
-	return int(round(total * value("deposit", deposit_lv)))
+	var bonus := 1.0 + value("collector", collector_lv) * mini(bounces, 40)
+	return int(round(total * value("deposit", deposit_lv) * bonus))

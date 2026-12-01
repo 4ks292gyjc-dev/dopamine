@@ -4,46 +4,63 @@ extends Node3D
 
 const Logic = preload("res://logic.gd")
 const FONT = preload("res://fonts/Galmuri11.ttf")
-const PANO = preload("res://art/panorama.png")
-const SPACE = preload("res://art/space.png")  # seamless 440 px tile
+const PANO = preload("res://art/panorama.png")  # home -> highway
+const COSMOS = preload("res://art/cosmos.png")  # portal -> rift
+const RIFT = preload("res://art/rift_tile.png")  # seamless loop after the cosmos painting ends
 const PORTAL_SIZE := 3.4
 const PORTAL_HOLE := Vector3(0.09, 1.51, 0.05)  # centre of the drawn oval, in portal space
 const PORTAL_AXES := Vector2(0.56, 0.93)
 const SAVE_PATH := "user://save.json"
 const S := 0.1  # logic px -> 3D metres
 const MAX_PULL := 80.0
-const COURSE_M := 3000
+const COURSE_M := 20000
 const BACK := -1.6  # shallow track; the painting behind is the scenery
 const FRONT := 1.0
 const CHUNK := 20  # metres of props built at a time around the camera
 
-# Per zone: ground colour, sun colour, sun energy, ambient colour. Blended across borders.
+# Per zone: dust colour, sun colour, sun energy, ambient colour. Blended across borders.
 const LOOK := [
 	[Color("a8693c"), Color("ffd9a0"), 1.25, Color("8a7a90")],
 	[Color("5d9c3c"), Color("fff0c8"), 1.35, Color("90a8c0")],
 	[Color("55505a"), Color("ff9a5a"), 1.05, Color("a07090")],
 	[Color("6e6e7c"), Color("a8bcff"), 0.55, Color("4a5a90")],
 	[Color("2e2e38"), Color("8a90ff"), 0.40, Color("342a5a")],
-	[Color("9a80ff"), Color("d0d8ff"), 0.90, Color("6a4ab0")],
+	[Color("7a6aff"), Color("d0d8ff"), 0.90, Color("6a4ab0")],
+	[Color("8a7a6a"), Color("ffd0a0"), 1.00, Color("5a6a90")],
+	[Color("8a4aa0"), Color("c0ffc0"), 0.90, Color("5a8a6a")],
+	[Color("6ac8ff"), Color("ffc0f0"), 1.00, Color("7a5ab0")],
+	[Color("e0e0ff"), Color("ffffff"), 1.10, Color("6a6a8a")],
 ]
 const BLEND_M := 6.0
-# art/panorama.png is one continuous painting of the whole trip. Anchors: course metre -> fraction
-# of the painting (desk, window, fence, shop, highway); past its end the backdrop holds still.
-const PANO_ANCHORS := [[0.0, 0.03], [30.0, 0.22], [100.0, 0.53], [250.0, 0.725], [500.0, 0.86]]
-const PANO_W := 2995.0
+const GROUND := ["0_desk", "1_grass", "2_alley", "3_sidewalk", "4_highway", "5_space", "6_asteroid", "7_alien", "8_crystal", "9_rift"]
+const LANE_BACK := -0.9
+# Each backdrop is one continuous painting. Anchors map course metres to a fraction of its width.
+const PANO_ANCHORS := [[0.0, 0.03], [30.0, 0.22], [130.0, 0.53], [400.0, 0.725], [800.0, 0.80], [1500.0, 0.95]]
+const COSMOS_ANCHORS := [[1500.0, 0.0], [2400.0, 0.19], [3100.0, 0.42], [3700.0, 0.71], [4200.0, 0.86], [4900.0, 1.0]]
 
 const DESC := {
 	"power": "튕기는 최대 속도가 올라갑니다.",
 	"landing": "가파르게 떨어져도 덜 미끄러지고 덜 뒤집힙니다.",
-	"bounce": "착지할 때 더 높이 다시 튀어 오릅니다.",
-	"fizz": "비행 중 클릭하면 탄산이 터져 가속합니다.",
-	"fizz_pow": "탄산 분사 한 번의 가속량이 커집니다.",
-	"sixpack": "한 번에 뚜껑 2개를 튕깁니다.",
 	"deposit": "1m당 받는 보증금이 늘어납니다.",
+	"bounce": "착지할 때 더 높이 다시 튀어 오릅니다.",
+	"armor": "장애물에 부딪혀도 속도를 덜 잃습니다.",
+	"fizz": "비행 중 탭/클릭하면 탄산이 터져 가속합니다. 레벨마다 1회 추가.",
+	"collector": "많이 튕길수록 보증금이 더 나옵니다 (최대 40번까지).",
+	"sixpack": "한 번에 뚜껑을 여러 개 튕깁니다. 각자 따로 날아가요.",
+	"slick": "바닥을 미끄러질 때 마찰이 줄어듭니다.",
+	"spin": "깔끔하게 착지할 때 잃는 속도가 줄어듭니다.",
+	"fizz_pow": "탄산 분사 한 번의 가속량이 커집니다.",
+	"air": "공기 저항이 줄어 빠를 때 덜 느려집니다.",
+	"fizz_lift": "탄산 분사가 뚜껑을 더 높이 띄웁니다.",
+	"portal_key": "고속도로 끝 포탈을 엽니다. 없으면 뚜껑이 포탈에 막혀요.",
 }
+# Tech tree layout (graph space): four lanes from the root — precision, fizz, money, bounce.
 const TREE_POS := {
-	"power": Vector2(110, 150), "landing": Vector2(220, 90), "bounce": Vector2(220, 210),
-	"fizz": Vector2(340, 90), "fizz_pow": Vector2(460, 90), "sixpack": Vector2(340, 210), "deposit": Vector2(460, 210),
+	"power": Vector2(30, 104),
+	"landing": Vector2(130, 20), "armor": Vector2(230, 20), "spin": Vector2(330, 20),
+	"fizz": Vector2(130, 76), "fizz_pow": Vector2(230, 76), "fizz_lift": Vector2(330, 76), "portal_key": Vector2(430, 76),
+	"deposit": Vector2(130, 132), "collector": Vector2(230, 132), "sixpack": Vector2(330, 132),
+	"bounce": Vector2(130, 188), "slick": Vector2(230, 188), "air": Vector2(330, 188),
 }
 
 enum { AIM, FLY, RESULT }
@@ -69,9 +86,15 @@ var sun := DirectionalLight3D.new()
 var env := Environment.new()
 var pano := TextureRect.new()
 var space_layer := Control.new()
-var space_tiles: Array = []  # [TextureRect, tile width, px scrolled per metre]
+var space_tiles: Array = []  # star layers: [TextureRect, tile width, px scrolled per metre]
+var cosmos := TextureRect.new()
+var stars := Control.new()
+var rift := TextureRect.new()
 var portal := Node3D.new()
 var portal_crossed := false
+var portal_warned := false
+var shake := 0.0
+var last_aim := Vector2.ZERO  # pull vector of the last throw, reused by a plain tap
 var flash := ColorRect.new()
 var aim_dots: Array = []
 var flag := Node3D.new()
@@ -98,6 +121,10 @@ var aim_line: AimLine
 var title_screen := Control.new()
 var pause_screen := Control.new()
 var reset_button := Button.new()
+var result_panel := PanelContainer.new()
+var result_label := Label.new()
+var result_note := Label.new()
+var portal_mat: ShaderMaterial
 var reset_armed := false
 var hand := TextureRect.new()
 var pause_btn: Button
@@ -274,11 +301,39 @@ func look(m: float, field: int):
 	return v
 
 
-func quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color, n: Vector3) -> void:
+func quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color, n: Vector3, uv := [Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]) -> void:
 	st.set_color(col)
 	st.set_normal(n)
-	for v in [a, b, c, a, c, d]:
-		st.add_vertex(v)
+	var vs := [a, b, c, d]
+	for k in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(uv[k])
+		st.add_vertex(vs[k])
+
+
+func floor_strip(x0: float, x1: float, h: float, tex: Texture2D, raised: bool) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var z0 := LANE_BACK
+	var z1 := FRONT
+	var depth := 0.12 if raised else 0.3
+	var t := func(x: float, z: float) -> Vector2: return Vector2(x, z) * 0.5  # 2 m per tile
+	quad(st, Vector3(x0, h, z0), Vector3(x1, h, z0), Vector3(x1, h, z1), Vector3(x0, h, z1), Color.WHITE, Vector3.UP,
+		[t.call(x0, z0), t.call(x1, z0), t.call(x1, z1), t.call(x0, z1)])
+	quad(st, Vector3(x0, h, z1), Vector3(x1, h, z1), Vector3(x1, h - depth, z1), Vector3(x0, h - depth, z1), Color(0.55, 0.55, 0.6), Vector3.BACK,
+		[t.call(x0, 0), t.call(x1, 0), t.call(x1, depth), t.call(x0, depth)])
+	if raised:  # the desk's end face, where the cap falls off
+		quad(st, Vector3(x1, h, z0), Vector3(x1, h, z1), Vector3(x1, h - depth, z1), Vector3(x1, h - depth, z0), Color(0.7, 0.7, 0.7), Vector3.RIGHT,
+			[t.call(z0, 0), t.call(z1, 0), t.call(z1, depth), t.call(z0, depth)])
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = tex
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	m.vertex_color_use_as_albedo = true
+	m.roughness = 0.95
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mi.material_override = m
+	return mi
 
 
 func _build_world() -> void:
@@ -294,7 +349,7 @@ func _build_world() -> void:
 	add_child(sun)
 
 	cam.fov = 32.0
-	cam.rotation_degrees.x = -4.0
+	cam.rotation_degrees.x = -12.0  # look down a little so the floor strip reads as a surface
 	add_child(cam)
 
 	var bg := bg_layer
@@ -304,44 +359,40 @@ func _build_world() -> void:
 	space_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pano.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	bg.add_child(pano)
-	# Space after the portal: a nebula tile plus two procedural star layers, all wrapping forever.
+	# Past the portal: the cosmos painting, then an endless rift tile; star layers add parallax in space.
 	space_layer.modulate.a = 0.0
 	bg.add_child(space_layer)
-	for layer in [[SPACE, 1.0], [star_tile(11, 90, Color(0.7, 0.75, 1.0, 0.7)), 2.5], [star_tile(23, 40, Color.WHITE), 6.0]]:
+	cosmos.texture = COSMOS
+	rift.texture = RIFT
+	for tr in [cosmos, rift]:
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		space_layer.add_child(tr)
+	rift.stretch_mode = TextureRect.STRETCH_TILE
+	rift.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	stars.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	space_layer.add_child(stars)
+	for layer in [[star_tile(11, 70, Color(0.7, 0.75, 1.0, 0.7)), 2.5], [star_tile(23, 30, Color.WHITE), 6.0]]:
 		var tr := TextureRect.new()
 		tr.texture = layer[0]
 		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		tr.stretch_mode = TextureRect.STRETCH_TILE
 		tr.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 		tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		var w: float = layer[0].get_width()
-		space_layer.add_child(tr)
-		space_tiles.append([tr, w, layer[1]])
+		stars.add_child(tr)
+		space_tiles.append([tr, float(layer[0].get_width()), layer[1]])
 	add_child(bg)
 	_build_portal()
 
-	# The painting is the scenery. In 3D only the desk top is solid: the cap starts on it and drops
-	# off at the window; past that the cap runs along the painted floor.
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Floor strip under the lane, textured per zone (art/ground, 32 px = 2 m). The desk is raised;
+	# the cap drops off it at the window.
+	for i in Logic.ZONES.size():
+		var a: float = Logic.ZONES[i][0] if i > 0 else -40.0
+		var b: float = Logic.ZONES[i + 1][0] if i + 1 < Logic.ZONES.size() else float(COURSE_M)
+		add_child(floor_strip(bx(a), bx(b), height_at(a + 0.1), load("res://art/ground/%s.png" % GROUND[i]), i == 0))
 	var desk_h := height_at(0)
-	var x0 := bx(-40)
-	var x1 := bx(30)
-	var wood := Color("6e4528")
-	quad(st, Vector3(x0, desk_h, -1.0), Vector3(x1, desk_h, -1.0), Vector3(x1, desk_h, 1.0), Vector3(x0, desk_h, 1.0), wood, Vector3.UP)
-	quad(st, Vector3(x0, desk_h, 1.0), Vector3(x1, desk_h, 1.0), Vector3(x1, desk_h - 0.12, 1.0), Vector3(x0, desk_h - 0.12, 1.0), wood.darkened(0.35), Vector3.BACK)
-	quad(st, Vector3(x1, desk_h, -1.0), Vector3(x1, desk_h, 1.0), Vector3(x1, desk_h - 0.12, 1.0), Vector3(x1, desk_h - 0.12, -1.0), wood.darkened(0.2), Vector3.RIGHT)
-	var desk := MeshInstance3D.new()
-	desk.mesh = st.commit()
-	var gm := StandardMaterial3D.new()
-	gm.vertex_color_use_as_albedo = true
-	gm.roughness = 0.9
-	gm.cull_mode = BaseMaterial3D.CULL_DISABLED
-	desk.material_override = gm
-	add_child(desk)
-	for z in [-0.85, 0.85]:
-		box(self, Vector3(0.12, desk_h, 0.12), wood.darkened(0.3), Vector3(x1 - 0.2, desk_h / 2.0, z))
-
+	for z in [LANE_BACK + 0.05, FRONT - 0.05]:
+		box(self, Vector3(0.12, desk_h, 0.12), Color("4a2e1a"), Vector3(bx(30) - 0.2, desk_h / 2.0, z))
 
 	flag_label = label3d(flag, "", Vector3(0.3, 1.55, 0), 12, Color("ffe080"))
 	cyl(flag, 0.025, 1.3, Color("e0e0e0"), Vector3(0, 0.65, 0))
@@ -361,7 +412,7 @@ func star_tile(seed_: int, count: int, c: Color) -> ImageTexture:
 	rng.seed = seed_
 	for i in count:
 		var x := rng.randi_range(1, 318)
-		var y := rng.randi_range(1, 300)
+		var y := rng.randi_range(1, 200)  # sky only, never over the ground
 		img.set_pixel(x, y, c)
 		if rng.randf() < 0.15:  # a few bigger twinkles
 			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
@@ -380,6 +431,7 @@ func _build_portal() -> void:
 	sm.shader = preload("res://portal.gdshader")
 	sm.set_shader_parameter("gate", preload("res://art/portal_gate.png"))
 	sm.set_shader_parameter("vortex", preload("res://art/portal_vortex.png"))
+	portal_mat = sm
 	var gate := MeshInstance3D.new()
 	gate.mesh = quad
 	gate.material_override = sm
@@ -423,22 +475,72 @@ func _make_chunk(c: int) -> Node3D:
 		box(n, Vector3(0.03, 0.12 if m % 10 == 0 else 0.06, 0.02), Color(1, 1, 1, 1), Vector3(x, h - 0.06, FRONT + 0.01))
 		if m % 10 == 0 and m >= 0:
 			label3d(n, "%dm" % m, Vector3(x + 0.05, h - 0.3, FRONT + 0.02), 12)
-	if float(c * CHUNK) >= Logic.PORTAL_M:
-		for z in [-1.0, FRONT]:
-			var rail := box(n, Vector3(CHUNK, 0.015, 0.03), Color.WHITE, Vector3(bx(c * CHUNK + CHUNK / 2.0), 0.0, z))
-			rail.material_override = mat(Color("60e0ff"), true)
+	for o in Logic.obstacles_in(c * CHUNK, (c + 1) * CHUNK - 0.001):
+		if o[0] >= c * CHUNK and o[0] < (c + 1) * CHUNK:
+			_make_obstacle(n, o)
 	var m := float(c * CHUNK) + rng.randf_range(0.0, 2.0)
 	while m < (c + 1) * CHUNK:
 		var zi := Logic.zone_index(maxf(m, 0.0))
 		var near := rng.randf() < 0.25
-		var z := rng.randf_range(0.5, 0.9) if near else rng.randf_range(BACK + 0.2, -0.6)
+		var z := rng.randf_range(FRONT + 0.15, FRONT + 0.5) if near else rng.randf_range(LANE_BACK - 0.6, LANE_BACK)
 		var p := Node3D.new()
 		p.position = Vector3(bx(m), height_at(m), z)
 		p.rotation.y = rng.randf_range(-0.6, 0.6)
 		n.add_child(p)
 		_make_prop(p, zi, rng, near)
-		m += rng.randf_range(1.5, 4.0) if zi < 4 else rng.randf_range(4.0, 9.0)
+		m += rng.randf_range(1.5, 4.0) if zi < 4 or zi > 5 else rng.randf_range(4.0, 9.0)
 	return n
+
+
+# Obstacles span the whole lane so every cap meets them; logic.gd decides the hits.
+func _make_obstacle(parent: Node3D, o: Array) -> void:
+	var zi := Logic.zone_index(o[0])
+	var w: float = o[1]
+	var h: float = o[2] * S
+	var x := bx(o[0]) + w / 2.0
+	var y := height_at(o[0])
+	var dz := FRONT - LANE_BACK - 0.1
+	var zc := (FRONT + LANE_BACK) / 2.0
+	var p := Node3D.new()
+	p.position = Vector3(x, y, zc)
+	parent.add_child(p)
+	match zi:
+		0:  # big eraser lying across the desk
+			box(p, Vector3(w, h, dz), Color("f6f0ea"), Vector3(0, h / 2.0, 0))
+			box(p, Vector3(w * 1.02, h * 1.02, dz * 0.45), Color("3a6ad0"), Vector3(0, h / 2.0, 0.1))
+		1:  # log
+			cyl(p, h / 2.0, dz, Color("7a4a2a"), Vector3(0, h / 2.0, 0), Vector3(PI / 2, 0, 0), -1.0, 8)
+			cyl(p, h / 2.0 * 0.7, dz + 0.02, Color("c8a070"), Vector3(0, h / 2.0, 0), Vector3(PI / 2, 0, 0), -1.0, 8)
+		2:  # loose bricks
+			for k in 4:
+				box(p, Vector3(w, h, dz / 4.0 - 0.03), Color("b0503a").darkened(k * 0.08), Vector3(0, h / 2.0, -dz / 2.0 + dz / 8.0 + k * dz / 4.0))
+		3:  # crate of empty bottles
+			box(p, Vector3(w, h, dz), Color("2f6ac0"), Vector3(0, h / 2.0, 0))
+			for k in 5:
+				cyl(p, 0.05, 0.25, Color("60c070"), Vector3(0, h + 0.1, -dz / 2.0 + 0.2 + k * (dz - 0.4) / 4.0))
+		4:  # concrete barrier with warning stripes
+			box(p, Vector3(w, h, dz), Color("b8b8c0"), Vector3(0, h / 2.0, 0))
+			for k in 4:
+				box(p, Vector3(w * 1.02, h * 0.25, 0.15), Color("ffd020"), Vector3(0, h * 0.6, -dz / 2.0 + 0.2 + k * (dz - 0.4) / 3.0))
+		5:  # drifting hull plate
+			box(p, Vector3(w, h, dz), Color("6a6a80"), Vector3(0, h / 2.0, 0))
+			box(p, Vector3(w * 1.02, 0.04, dz), Color("60e0ff"), Vector3(0, h * 0.7, 0)).material_override = mat(Color("60e0ff"), true)
+		6:  # asteroid chunk
+			ball(p, h * 0.6, Color("8a7a6a"), Vector3(0, h * 0.5, 0), Vector3(w / (h * 1.2), 1.0, dz / (h * 1.2)))
+		7:  # glowing mushroom cap
+			ball(p, h * 0.6, Color("a050c0"), Vector3(0, h * 0.5, 0), Vector3(w / (h * 1.2), 0.9, dz / (h * 1.2)))
+			for k in 3:
+				ball(p, 0.06, Color("a0ffe0"), Vector3(0, h * 0.9, -0.5 + k * 0.5)).material_override = mat(Color("a0ffe0"), true)
+		8:  # crystal ridge
+			for k in 4:
+				var cr := box(p, Vector3(w * 0.5, h * 1.3, 0.3), [Color("70e8ff"), Color("ff80e0")][k % 2], Vector3(0, h * 0.55, -dz / 2.0 + 0.2 + k * (dz - 0.4) / 3.0), Vector3(0, 0, 0.25 * (k % 2 * 2 - 1)))
+				cr.material_override = mat(cr.material_override.albedo_color, true)
+		_:  # reality shard
+			for k in 3:
+				var sh := box(p, Vector3(w * 0.4, h * 1.4, 0.4), Color.WHITE, Vector3(0, h * 0.6, -dz / 2.0 + 0.3 + k * (dz - 0.6) / 2.0), Vector3(0.3, 0.5 * k, 0.4))
+				sh.material_override = mat([Color("ffffff"), Color("c0f0ff"), Color("ffd0ff")][k], true)
+	for mi in p.find_children("*", "MeshInstance3D", true, false):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
 
 func _make_prop(p: Node3D, zone: int, rng: RandomNumberGenerator, small: bool) -> void:
@@ -491,13 +593,24 @@ func _make_prop(p: Node3D, zone: int, rng: RandomNumberGenerator, small: bool) -
 					var cr := box(p, Vector3(0.12, 0.4, 0.12), Color("c080ff"), Vector3(0, 0.2, 0), Vector3(0, 0, 0.4))
 					cr.material_override = mat(Color("c890ff"), true)
 				3:
-					if small or rng.randf() < 0.75:  # planets stay rare
-						box(p, Vector3(0.1, 0.1, 0.1), Color("d0d0e0"), Vector3(0, 0.8, 0))
-						box(p, Vector3(0.5, 0.02, 0.15), Color("4060c0"), Vector3(0, 0.8, 0))  # tiny satellite
-					else:
-						var planet := ball(p, rng.randf_range(5.0, 9.0), [Color("e08a50"), Color("50a0e0"), Color("c060c0")][rng.randi_range(0, 2)], Vector3(0, 9.0, -90.0 - p.position.z))
-						planet.mesh.radial_segments = 32
-						planet.mesh.rings = 16
+					box(p, Vector3(0.1, 0.1, 0.1), Color("d0d0e0"), Vector3(0, 0.8, 0))
+					box(p, Vector3(0.5, 0.02, 0.15), Color("4060c0"), Vector3(0, 0.8, 0))  # tiny satellite
+		6:  # asteroid belt: pebbles and rocks drifting above the lane
+			var a := ball(p, rng.randf_range(0.08, 0.25), Color("8a7a6a").darkened(rng.randf() * 0.3), Vector3(0, rng.randf_range(0.1, 2.0), 0), Vector3(1.3, 0.8, 1.0))
+			a.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)
+		7:  # alien planet: glow bulbs and small mushrooms
+			if k < 2:
+				cyl(p, 0.03, 0.35, Color("5a8a5a"), Vector3(0, 0.17, 0))
+				ball(p, 0.1, Color("a0ffe0"), Vector3(0, 0.4, 0)).material_override = mat(Color("a0ffe0"), true)
+			else:
+				cyl(p, 0.04, 0.3, Color("d8c8b0"), Vector3(0, 0.15, 0))
+				ball(p, 0.18, Color("8a4aa0"), Vector3(0, 0.32, 0), Vector3(1.0, 0.5, 1.0))
+		8:  # crystal canyon: shards
+			var cr := box(p, Vector3(0.1, rng.randf_range(0.2, 0.6), 0.1), Color.WHITE, Vector3(0, 0.15, 0), Vector3(0, 0, rng.randf_range(-0.4, 0.4)))
+			cr.material_override = mat([Color("70e8ff"), Color("ff80e0")][k % 2], true)
+		9:  # rift: floating prismatic fragments
+			var fr := box(p, Vector3(0.12, 0.12, 0.02), Color.WHITE, Vector3(0, rng.randf_range(0.2, 2.2), 0), Vector3(rng.randf() * TAU, rng.randf() * TAU, 0))
+			fr.material_override = mat([Color("ffffff"), Color("c0f0ff"), Color("ffd0ff"), Color("fff0a0")][k], true)
 		_:  # highway
 			if small or k < 2:
 				box(p, Vector3(0.16, 0.08, 0.1), Color("ffd020"), Vector3(0, 0.04, 0))
@@ -524,11 +637,12 @@ func make_cap_node() -> Node3D:
 	for i in 18:  # crimped skirt
 		var a := TAU * i / 18.0
 		box(body, Vector3(0.035, 0.05, 0.03), Color("8a1414"), Vector3(cos(a) * 0.13, -0.008, sin(a) * 0.13), Vector3(0, -a, 0))
+	body.scale = Vector3.ONE * 1.5  # readable at a glance even when the camera pulls back
 	var shadow := MeshInstance3D.new()
 	shadow.name = "Shadow"
 	var disc := CylinderMesh.new()
-	disc.top_radius = 0.14
-	disc.bottom_radius = 0.14
+	disc.top_radius = 0.2
+	disc.bottom_radius = 0.2
 	disc.height = 0.005
 	disc.radial_segments = 12
 	shadow.mesh = disc
@@ -558,7 +672,7 @@ func make_trail() -> MeshInstance3D:
 
 
 func cap_pos3(c: Dictionary) -> Vector3:
-	return Vector3(c.pos.x * S, (Logic.GROUND_Y - c.pos.y) * S + 0.035, c.lane)
+	return Vector3(c.pos.x * S, (Logic.GROUND_Y - c.pos.y) * S + 0.05, c.lane)
 
 
 # ---------- UI ----------
@@ -679,9 +793,52 @@ func _build_ui() -> void:
 	flash.color = Color(1, 1, 1, 0)
 	full(flash).mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(flash)
+	_build_result(root)
 	_build_tree(root)
 	_build_pause(root)
 	_build_title(root)
+
+
+# Shown when every cap has stopped: throw again right away, or go spend the money.
+func _build_result(root: Control) -> void:
+	result_panel.add_theme_stylebox_override("panel", panel_style(Color("f0c860")))
+	anchor(result_panel, 0.5, 0.5, 0.5, 0.5, -150, -62, 150, 62)
+	result_panel.visible = false
+	root.add_child(result_panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	result_panel.add_child(box)
+	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	result_label.add_theme_font_size_override("font_size", 24)
+	result_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	result_note.add_theme_color_override("font_color", Color("ffe080"))
+	result_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(result_label)
+	box.add_child(result_note)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(row)
+	var again := button("다시 던지기 ▶", start_aim, Vector2(136, 36))
+	again.tooltip_text = "Enter"
+	var up := button("업그레이드 ▲", open_tree, Vector2(136, 36))
+	up.tooltip_text = "U"
+	row.add_child(again)
+	row.add_child(up)
+
+
+func open_tree() -> void:
+	result_panel.hide()
+	refresh_tree()
+	tree_screen.show()
+
+
+func show_banner(text: String) -> void:
+	banner.text = text
+	var tw := create_tween()
+	tw.tween_property(banner, "modulate:a", 1.0, 0.25)
+	tw.tween_interval(1.4)
+	tw.tween_property(banner, "modulate:a", 0.0, 0.6)
 
 
 func _build_tree(root: Control) -> void:
@@ -696,12 +853,12 @@ func _build_tree(root: Control) -> void:
 	anchor(tree_money, 0, 0, 0, 0, 16, 8)
 	tree_money.add_theme_font_size_override("font_size", 24)
 	tree_money.add_theme_color_override("font_color", Color("ffe080"))
-	anchor(tree_title, 0, 0, 1, 0, 16, 38, -16, 54)
+	anchor(tree_title, 0, 0, 1, 0, 190, 16, -60, 32)
 	for l in [tree_money, tree_title]:
 		area.add_child(l)
 
 	# The graph keeps its own coordinates (TREE_POS) and is centred in whatever space is left.
-	var graph := anchor(Control.new(), 0.5, 0.5, 0.5, 0.5, -280, -150, 280, 90)
+	var graph := anchor(Control.new(), 0.5, 0, 0.5, 0, -240, 44, 240, 270)
 	graph.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	area.add_child(graph)
 	tree_lines = TreeLines.new()
@@ -709,9 +866,9 @@ func _build_tree(root: Control) -> void:
 	graph.add_child(tree_lines)
 	for id in Logic.UPGRADES:
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(44, 44)
-		b.size = Vector2(44, 44)
-		b.position = TREE_POS[id] - Vector2(22, 22)
+		b.custom_minimum_size = Vector2(40, 40)
+		b.size = Vector2(40, 40)
+		b.position = TREE_POS[id] - Vector2(20, 20)
 		b.icon = load("res://art/icon_%s.png" % id)
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -719,7 +876,7 @@ func _build_tree(root: Control) -> void:
 		b.pressed.connect(_on_node_pressed.bind(id))
 		graph.add_child(b)
 		var lv := Label.new()
-		lv.position = TREE_POS[id] + Vector2(-30, 24)
+		lv.position = TREE_POS[id] + Vector2(-30, 19)
 		lv.size = Vector2(60, 14)
 		lv.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		graph.add_child(lv)
@@ -735,7 +892,7 @@ func _build_tree(root: Control) -> void:
 	anchor(buy_button, 1, 1, 1, 1, -166, -88, -16, -54)
 	buy_button.pressed.connect(func(): buy(selected))
 	area.add_child(buy_button)
-	var go := button("다시 튕기기 ▶", start_aim)
+	var go := button("다시 던지기 ▶", start_aim)
 	anchor(go, 1, 1, 1, 1, -166, -46, -16, -12)
 	go.tooltip_text = "Enter"
 	area.add_child(go)
@@ -808,6 +965,7 @@ func _layout() -> void:
 	var view_w := vs.x / bg_scale
 	for t in space_tiles:
 		t[0].size = Vector2(view_w + t[1], 360.0)
+	rift.size = Vector2(view_w + RIFT.get_width() * 2.0, 360.0)
 	var m := Vector4.ZERO  # left, top, right, bottom in viewport px
 	if OS.has_feature("mobile"):
 		var safe := DisplayServer.get_display_safe_area()
@@ -870,8 +1028,11 @@ func _on_key(key: int) -> void:
 			if state == FLY and not get_tree().paused:
 				use_fizz()
 		KEY_ENTER, KEY_KP_ENTER:
-			if state == RESULT and tree_screen.visible and not get_tree().paused:
+			if state == RESULT and not get_tree().paused:
 				start_aim()
+		KEY_U:
+			if state == RESULT and not get_tree().paused:
+				open_tree()
 
 
 func _notification(what: int) -> void:
@@ -883,9 +1044,7 @@ func _notification(what: int) -> void:
 
 
 func _on_node_pressed(id: String) -> void:
-	if selected == id:
-		buy(id)
-	selected = id
+	selected = id  # selecting only shows details; the 구매 button buys
 	refresh_tree()
 
 
@@ -900,6 +1059,8 @@ func node_style(border: Color, fill: Color) -> StyleBoxFlat:
 
 func refresh_tree() -> void:
 	tree_money.text = "₩ %d" % money
+	for id in tree_buttons:
+		tree_buttons[id][0].tooltip_text = Logic.UPGRADES[id][0]
 	tree_lines.links = []
 	for id in Logic.UPGRADES:
 		var d: Array = Logic.UPGRADES[id]
@@ -938,8 +1099,8 @@ func refresh_tree() -> void:
 		buy_button.disabled = true
 	else:
 		var c := Logic.cost(selected, lv)
-		text += "%s → %s" % [Logic.describe(selected, lv), Logic.describe(selected, lv + 1)]
-		buy_button.text = "구매  ₩%d" % c
+		text += "%s → %s   (₩%d)" % [Logic.describe(selected, lv), Logic.describe(selected, lv + 1), c]
+		buy_button.text = "구매  ₩%d" % c if money >= c else "₩%d 부족" % (c - money)
 		buy_button.disabled = money < c
 	tree_info.text = text
 
@@ -953,7 +1114,8 @@ func start_aim() -> void:
 		c.trail.queue_free()
 	caps = []
 	tree_screen.hide()
-	tip.text = "화면을 누른 채 뒤로 당겼다 놓으면 튕겨요"
+	result_panel.hide()
+	tip.text = "던질 방향으로 끌었다 놓기" + ("  ·  탭: 지난 조준 그대로" if last_aim != Vector2.ZERO else "")
 	_place_flag()
 	update_hud()
 
@@ -982,10 +1144,14 @@ func _unhandled_input(e: InputEvent) -> void:
 		use_fizz()
 
 
+# Drag toward where the cap should fly (like flicking it); length is power. A plain tap repeats
+# the last throw.
 func aim_velocity() -> Vector2:
-	var v := drag_from - drag_to
+	var v := drag_to - drag_from
+	if v.length() < 12.0:
+		return last_aim * Logic.value("power", levels.power)
 	var pull := clampf(v.length() / MAX_PULL, 0.0, 1.0)
-	var angle := clampf(v.angle(), deg_to_rad(-85), 0.0) if v.length() > 0.0 else 0.0
+	var angle := clampf(v.angle(), deg_to_rad(-85), 0.0)
 	return Vector2.from_angle(angle) * Logic.value("power", levels.power) * pull
 
 
@@ -998,20 +1164,26 @@ func launch() -> void:
 		d.visible = false
 	if vel.length() < 20.0:
 		return
+	last_aim = vel / Logic.value("power", levels.power)
 	var n := int(Logic.value("sixpack", levels.sixpack))
+	var rng := RandomNumberGenerator.new()
 	for i in n:
-		var c := Logic.new_cap(vel.rotated(-0.08 * i) * (1.0 - 0.06 * i))
-		c.lane = (i - (n - 1) / 2.0) * 0.45
+		# Each cap is its own body: slightly different angle and speed, its own lane, launched in turn.
+		var v := vel if i == 0 else vel.rotated(rng.randf_range(-0.07, 0.07)) * rng.randf_range(0.88, 1.04)
+		var c := Logic.new_cap(v)
+		c.lane = lerpf(LANE_BACK + 0.25, FRONT - 0.2, 0.5 if n == 1 else float(i) / (n - 1))
+		c.delay = i * 0.12
 		c.node = make_cap_node()
 		c.trail = make_trail()
 		c.points = []
-		c.spin = 0.0
+		c.spin = rng.randf() * TAU
 		c.node.position = cap_pos3(c)
 		caps.append(c)
 	fizz_max = int(Logic.value("fizz", levels.fizz))
 	fizz_left = fizz_max
 	last_zone = 0
 	portal_crossed = false
+	portal_warned = false
 	state = FLY
 	tip.text = ("탭" if touch else "클릭/Space") + ": 탄산 분사" if fizz_left > 0 else ""
 
@@ -1021,7 +1193,7 @@ func use_fizz() -> void:
 		return
 	var used := false
 	for c in caps:
-		if Logic.fizz(c, Logic.value("fizz_pow", levels.fizz_pow)):
+		if c.delay <= 0.0 and Logic.fizz(c, Logic.value("fizz_pow", levels.fizz_pow), Logic.value("fizz_lift", levels.fizz_lift)):
 			used = true
 			for i in 10:
 				spawn_effect("foam", cap_pos3(c), Vector3(randf_range(-3, -0.5), randf_range(-0.5, 1.5), randf_range(-0.6, 0.6)))
@@ -1069,42 +1241,75 @@ func lead_cap() -> Dictionary:
 
 
 func cam_meters() -> float:
-	return (cam.position.x - 2.2) / S / Logic.PX_PER_M - Logic.START_X / Logic.PX_PER_M
+	return (cam.position.x - 0.3 * cam.position.z) / S / Logic.PX_PER_M - Logic.START_X / Logic.PX_PER_M
 
 
 func cam_target() -> Vector3:
 	var p := Vector3(bx(0), height_at(0), 0)
+	var speed := 0.0
 	if state == FLY and not caps.is_empty():
-		p = cap_pos3(lead_cap())
+		var lead := lead_cap()
+		p = cap_pos3(lead)
+		speed = lead.vel.length() * S
 	var floor_h := height_at(Logic.meters(p.x / S))
-	var back := 7.0 + maxf(0.0, p.y - floor_h - 1.2) * 1.3  # zoom out so a high cap stays in frame
-	return Vector3(p.x + 2.2, floor_h + 1.65 * back / 7.0, back)
+	# Pull back when the cap is high or fast, so both it and the ground stay in frame.
+	var back := minf(7.0 + maxf(0.0, p.y - floor_h - 1.0) * 1.4 + minf(speed * 0.02, 1.5), 14.0)
+	# Rise with a high cap so it stays on screen (the camera looks down, leaving little room above).
+	return Vector3(p.x + 0.3 * back, maxf(floor_h + 2.5 * back / 7.0, p.y + 0.8), back)
 
 
 func _physics_process(dt: float) -> void:
-	if state == FLY:
-		for c in caps:
-			if Logic.step(c, dt, levels):
-				var p := cap_pos3(c)
+	if state != FLY:
+		return
+	for c in caps:
+		if c.delay > 0.0:
+			c.delay -= dt
+			continue
+		var ev := Logic.step(c, dt, levels)
+		var p := cap_pos3(c)
+		match ev:
+			"land":
 				spawn_effect("ring", Vector3(p.x, p.y - 0.03, p.z))
 				for i in 5:
 					spawn_effect("dust", p, Vector3(randf_range(-0.8, 0.8), randf_range(0.4, 1.4), randf_range(-0.5, 0.5)))
-		if caps.all(func(c): return c.state == "stop"):
-			finish()
+			"hit":
+				shake = 0.25
+				for i in 10:
+					spawn_effect("dust", p, Vector3(randf_range(-2.0, 0.2), randf_range(0.5, 2.0), randf_range(-0.6, 0.6)))
+			"portal":
+				shake = 0.4
+				if not portal_warned:
+					portal_warned = true
+					show_banner("포탈이 닫혀 있어요 · 「차원 열쇠」 필요")
+	if caps.all(func(c): return c.state == "stop"):
+		finish()
 
 
 func _process(dt: float) -> void:
-	cam.position = cam.position.lerp(cam_target(), 1.0 - exp(-5.0 * dt))
+	var target := cam_target()
+	var ease := 1.0 - exp(-6.0 * dt)
+	var glided := cam.position.lerp(target, ease)
+	# In flight x and height are locked to the lead cap so it can never leave the screen; otherwise glide.
+	cam.position = Vector3(target.x, lerpf(cam.position.y, target.y, 1.0 - exp(-25.0 * dt)), glided.z) if state == FLY else glided
+	if shake > 0.0:
+		shake = maxf(0.0, shake - dt)
+		cam.position += Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * shake * 0.15
 	var m := cam_meters()
 	_update_chunks(m)
 	sun.light_color = look(m, 1)
 	sun.light_energy = look(m, 2)
 	env.ambient_light_color = look(m, 3)
 	env.ambient_light_energy = 0.9
-	pano.position.x = -round(pano_x(m))
+	var view_w := get_viewport().get_visible_rect().size.x / bg_scale
+	pano.position.x = -round(clampf(backdrop_x(PANO_ANCHORS, PANO.get_width(), m), 0.0, PANO.get_width() - view_w))
 	var space_a := smoothstep(Logic.PORTAL_M - 2.0, Logic.PORTAL_M + 2.0, m)
 	space_layer.modulate.a = space_a
 	pano.visible = space_a < 1.0
+	var cx := maxf(0.0, backdrop_x(COSMOS_ANCHORS, COSMOS.get_width(), m))
+	cosmos.position.x = -round(cx)
+	var past := cx - COSMOS.get_width()  # how far the view has moved beyond the painting's end
+	rift.position.x = -round(fposmod(past, RIFT.get_width())) if past > 0.0 else round(-past)
+	stars.modulate.a = 1.0 - smoothstep(2900.0, 3150.0, m)  # stars belong to open space, not planets
 	for t in space_tiles:
 		t[0].position.x = -round(fposmod(maxf(0.0, m - Logic.PORTAL_M) * t[2], t[1]))
 	var tsec := Time.get_ticks_msec() * 0.001
@@ -1114,7 +1319,9 @@ func _process(dt: float) -> void:
 		var sp: Node3D = portal.get_node("Spark%d" % i)
 		sp.position = PORTAL_HOLE + Vector3(cos(a) * PORTAL_AXES.x * 1.5, sin(a) * PORTAL_AXES.y * 1.3, 0.0) * (1.0 - k)
 		sp.scale = Vector3.ONE * (1.0 - k * 0.7)
-	portal.get_node("Glow").light_energy = 2.5 + sin(tsec * 3.0)
+	var key_open := float(levels.portal_key)
+	portal_mat.set_shader_parameter("open", key_open)
+	portal.get_node("Glow").light_energy = (2.5 + sin(tsec * 3.0)) * (0.2 + 0.8 * key_open)
 
 	for c in caps:
 		var p := cap_pos3(c)
@@ -1182,8 +1389,8 @@ func _update_aim() -> void:
 	hand.visible = best <= 0.0 and not dragging and not title_screen.visible and not get_tree().paused
 	if hand.visible:
 		var t := fposmod(Time.get_ticks_msec() * 0.0006, 1.0)
-		var from := get_viewport().get_visible_rect().size * 0.5 + Vector2(40, -10)
-		hand.position = from.lerp(from + Vector2(-70, 60), smoothstep(0.15, 0.75, t)) - Vector2(16, 4)
+		var from := get_viewport().get_visible_rect().size * 0.5 + Vector2(-60, 40)
+		hand.position = from.lerp(from + Vector2(70, -50), smoothstep(0.15, 0.75, t)) - Vector2(16, 4)
 		hand.modulate.a = sin(PI * t)
 	aim_line.pct = 0.0
 	if not dragging:
@@ -1207,37 +1414,52 @@ func _update_aim() -> void:
 		aim_dots[i].position = Vector3(p.x * S, (Logic.GROUND_Y - p.y) * S + 0.04, 0)
 
 
-func pano_x(m: float) -> float:
-	m = maxf(m, 0.0)
-	var a: Array = PANO_ANCHORS[-1]
-	var f: float = a[1] + (m - a[0]) * 1.5 / PANO_W
-	for i in PANO_ANCHORS.size() - 1:
-		var p0: Array = PANO_ANCHORS[i]
-		var p1: Array = PANO_ANCHORS[i + 1]
-		if m < p1[0]:
+# Left edge (px) of a painting for course metre m; keeps the matching spot a third into the screen.
+func backdrop_x(anchors: Array, width: float, m: float) -> float:
+	var last: Array = anchors[-1]
+	var f: float = last[1] + (m - last[0]) * 1.5 / width
+	if m < anchors[0][0]:
+		f = anchors[0][1]
+	for i in anchors.size() - 1:
+		var p0: Array = anchors[i]
+		var p1: Array = anchors[i + 1]
+		if m >= p0[0] and m < p1[0]:
 			f = lerpf(p0[1], p1[1], (m - p0[0]) / (p1[0] - p0[0]))
 			break
-	var x := f * PANO_W - 213.0  # keep the matching spot about a third into the screen
-	return clampf(x, 0.0, PANO_W - get_viewport().get_visible_rect().size.x / bg_scale)
+	return f * width - 213.0
 
 
 func finish() -> void:
 	var earned := 0
 	var far := 0.0
+	var blocked := false
 	for c in caps:
 		var m := Logic.meters(c.pos.x)
-		earned += Logic.money(m, levels.deposit)
+		earned += Logic.money(m, levels.deposit, c.bounces.size(), levels.collector)
 		far = maxf(far, m)
+		blocked = blocked or c.blocked
 	money += earned
 	var record := far > best
 	best = maxf(best, far)
 	save_game()
 	state = RESULT
 	tip.text = ""
-	tree_title.text = "이번 판 %.1fm   +₩%d%s" % [far, earned, "   ★ 최고 기록!" if record else ""]
-	await get_tree().create_timer(0.8).timeout
-	refresh_tree()
-	tree_screen.show()
+	var line := "%.1f m   +₩%d" % [far, earned]
+	tree_title.text = "이번 판 " + line + ("   ★ 최고 기록!" if record else "")
+	result_label.text = line
+	var affordable := 0
+	for id in Logic.UPGRADES:
+		if Logic.unlocked(id, levels) and levels[id] < Logic.UPGRADES[id][1] and money >= Logic.cost(id, levels[id]):
+			affordable += 1
+	if blocked and levels.portal_key == 0:
+		result_note.text = "포탈이 닫혀 있어요. 업그레이드에서 「차원 열쇠」를 찾아보세요."
+	elif record:
+		result_note.text = "★ 최고 기록!" + ("  ·  살 수 있는 업그레이드 %d개" % affordable if affordable > 0 else "")
+	else:
+		result_note.text = "살 수 있는 업그레이드 %d개" % affordable if affordable > 0 else "₩ %d 보유" % money
+	await get_tree().create_timer(0.6).timeout
+	if state == RESULT and not tree_screen.visible:
+		result_panel.show()
 
 
 func update_hud() -> void:
@@ -1264,11 +1486,7 @@ func update_hud() -> void:
 			fl.tween_property(flash, "color:a", 0.0, 0.7)
 		if zi != last_zone:
 			last_zone = zi
-			banner.text = "%s  ·  보증금 x%d" % [z[1], z[3]]
-			var tw := create_tween()
-			tw.tween_property(banner, "modulate:a", 1.0, 0.25)
-			tw.tween_interval(1.2)
-			tw.tween_property(banner, "modulate:a", 0.0, 0.6)
+			show_banner("%s  ·  보증금 x%d" % [z[1], z[3]])
 	elif state == AIM:
 		dist_label.text = "₩ %d" % money
 		mult_label.text = "최고 기록 %.1f m" % best
