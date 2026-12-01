@@ -98,6 +98,8 @@ func _init() -> void:
 	# Gacha: every roll gives a valid skin of the rolled rarity; low rolls are common, top rolls legendary.
 	check(Logic.SKINS[Logic.draw_skin(0.0, 0.0)][1] == 0, "lowest roll is common")
 	check(Logic.SKINS[Logic.draw_skin(0.999, 0.5)][1] == 3, "top roll is legendary")
+	for roll in [0.0, 0.3, 0.6, 0.99]:
+		check(Logic.SKINS[Logic.draw_skin(roll, 0.5, 2)][1] >= 2, "pity draw is 영웅 or better")
 	for roll in [0.1, 0.5, 0.7, 0.95, 0.99]:
 		var k := Logic.draw_skin(roll, 0.99)
 		check(k >= 0 and k < Logic.SKINS.size(), "draw returns a skin index")

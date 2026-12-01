@@ -1094,6 +1094,83 @@ func go_home() -> void:
 
 # ---------- skin gacha ----------
 
+# Light rays spinning behind a reveal; rainbow for legendaries.
+class Rays extends Control:
+	var col := Color.WHITE
+	var rainbow := false
+	var count := 14
+	var spin := 0.0
+	var power := 0.0
+
+	func _process(dt: float) -> void:
+		spin += dt * 0.6
+		queue_redraw()
+
+	func _draw() -> void:
+		if power <= 0.01:
+			return
+		var c := size / 2.0
+		var r := size.length()
+		for i in count:
+			var a := spin + TAU * i / count
+			var w := PI / count * 0.5
+			var cc := Color.from_hsv(fposmod(float(i) / count + spin * 0.15, 1.0), 0.6, 1.0) if rainbow else col
+			cc.a = 0.32 * power
+			draw_colored_polygon(PackedVector2Array([c, c + Vector2.from_angle(a - w) * r, c + Vector2.from_angle(a + w) * r]), cc)
+		for k in 4:  # soft glow disc
+			draw_circle(c, (40.0 + k * 22.0) * power, Color(col if not rainbow else Color.WHITE, 0.12 * power))
+
+
+# Confetti and coins: simple 2D bits with gravity and spin.
+class Confetti extends Control:
+	var bits: Array = []  # [pos, vel, colour, size, angle, spin, life]
+
+	func burst(at: Vector2, n: int, colors: Array, speed: float) -> void:
+		for i in n:
+			var a := randf() * TAU
+			bits.append([at, Vector2.from_angle(a) * randf_range(0.3, 1.0) * speed + Vector2(0, -speed * 0.35), colors.pick_random(), Vector2(randf_range(3, 6), randf_range(2, 4)), randf() * TAU, randf_range(-12, 12), randf_range(1.2, 2.2)])
+
+	func rain(n: int, color: Color) -> void:
+		for i in n:
+			bits.append([Vector2(randf() * size.x, randf_range(-160, -10)), Vector2(randf_range(-20, 20), randf_range(60, 160)), color, Vector2(6, 6), 0.0, randf_range(-6, 6), randf_range(2.0, 3.0)])
+
+	func _process(dt: float) -> void:
+		for b in bits:
+			b[1].y += 260.0 * dt
+			b[1].x *= 1.0 - 0.8 * dt
+			b[0] += b[1] * dt
+			b[4] += b[5] * dt
+			b[6] -= dt
+		bits = bits.filter(func(b): return b[6] > 0.0 and b[0].y < size.y + 20)
+		queue_redraw()
+
+	func _draw() -> void:
+		for b in bits:
+			draw_set_transform(b[0], b[4], Vector2(1.0, absf(cos(b[4] * 2.0)) + 0.2))
+			draw_rect(Rect2(-b[3] / 2.0, b[3]), Color(b[2], clampf(b[6], 0.0, 1.0)))
+		draw_set_transform(Vector2.ZERO)
+
+
+var hatch := Control.new()
+var hatch_view := SubViewportContainer.new()
+var hatch_can := Node3D.new()
+var hatch_band: StandardMaterial3D
+var hatch_prize := Node3D.new()
+var hatch_rays: Rays
+var hatch_confetti: Confetti
+var hatch_flash := ColorRect.new()
+var hatch_rarity := Label.new()
+var hatch_name := Label.new()
+var hatch_tag := Label.new()
+var hatch_hint := Label.new()
+var hatch_tapped := false
+var hatch_skip := false
+var hatch_busy := false
+var pity_count := 0
+var gacha_info := Label.new()
+var gacha_pity := Label.new()
+
+
 func _build_gacha(root: Control) -> void:
 	full(gacha_screen).visible = false
 	root.add_child(gacha_screen)
@@ -1112,18 +1189,65 @@ func _build_gacha(root: Control) -> void:
 	gacha_shards.add_theme_color_override("font_color", Color("ffd060"))
 	area.add_child(gacha_shards)
 
-	# Live 3D preview of the cap in its own little world.
+	# Equipped cap, live in its own little world.
 	var svc := SubViewportContainer.new()
 	svc.stretch = true
 	anchor(svc, 0, 0, 0, 0, 16, 44, 216, 224)
 	area.add_child(svc)
+	var sv := _mini_world(svc, Vector3(0, 0.55, 0.9), -32.0)
+	sv.add_child(gacha_view)
+	gacha_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	gacha_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	anchor(gacha_result, 0, 0, 0, 0, 8, 226, 224, 262)
+	area.add_child(gacha_result)
+
+	var one := button("1회 뽑기 · 조각 %d" % Logic.DRAW_COST, func(): do_draw(1), Vector2(186, 40))
+	var five := button("%d회 뽑기 · 조각 %d" % [Logic.MULTI_DRAW, Logic.MULTI_COST], func(): do_draw(Logic.MULTI_DRAW), Vector2(186, 40))
+	for b in [one, five]:
+		b.add_theme_font_size_override("font_size", 14)
+	anchor(one, 0, 0, 0, 0, 236, 44, 422, 84)
+	anchor(five, 0, 0, 0, 0, 430, 44, 616, 84)
+	area.add_child(one)
+	area.add_child(five)
+	gacha_pity.add_theme_color_override("font_color", Color("c890ff"))
+	anchor(gacha_pity, 0, 0, 0, 0, 236, 88, 620, 104)
+	area.add_child(gacha_pity)
+	var odds := Label.new()
+	odds.text = "일반 60%% · 희귀 28%% · 영웅 10%% · 전설 2%%  ·  중복은 조각 %d개 반환" % Logic.DUPLICATE_REFUND
+	odds.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
+	anchor(odds, 0, 0, 0, 0, 236, 104, 620, 120)
+	area.add_child(odds)
+	gacha_grid.columns = 8
+	gacha_grid.add_theme_constant_override("h_separation", 6)
+	gacha_grid.add_theme_constant_override("v_separation", 6)
+	anchor(gacha_grid, 0, 0, 0, 0, 236, 126, 620, 216)
+	area.add_child(gacha_grid)
+	for i in Logic.SKINS.size():
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(38, 38)
+		b.pressed.connect(equip_skin.bind(i))
+		gacha_grid.add_child(b)
+	gacha_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	anchor(gacha_info, 0, 0, 0, 0, 236, 220, 620, 256)
+	area.add_child(gacha_info)
+	var close := button("닫기", close_gacha, Vector2(110, 34))
+	anchor(close, 1, 1, 1, 1, -126, -48, -16, -12)
+	area.add_child(close)
+	gacha_flash.color = Color(1, 1, 1, 0)
+	full(gacha_flash).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gacha_screen.add_child(gacha_flash)
+	_build_hatch(gacha_screen)
+
+
+# A SubViewport with camera, light and soft ambient, for 3D inside the UI.
+func _mini_world(container: SubViewportContainer, cam_pos: Vector3, tilt: float) -> SubViewport:
 	var sv := SubViewport.new()
 	sv.own_world_3d = true
 	sv.transparent_bg = true
-	svc.add_child(sv)
+	container.add_child(sv)
 	var c3 := Camera3D.new()
-	c3.position = Vector3(0, 0.55, 0.9)
-	c3.rotation_degrees.x = -32
+	c3.position = cam_pos
+	c3.rotation_degrees.x = tilt
 	c3.fov = 40
 	sv.add_child(c3)
 	var l3 := DirectionalLight3D.new()
@@ -1135,48 +1259,201 @@ func _build_gacha(root: Control) -> void:
 	we.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	we.environment.ambient_light_color = Color("9090c0")
 	sv.add_child(we)
-	sv.add_child(gacha_view)
+	return sv
 
-	gacha_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	gacha_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	anchor(gacha_result, 0, 0, 0, 0, 8, 228, 224, 270)
-	area.add_child(gacha_result)
 
-	var draw := button("뽑기  ·  조각 %d개" % Logic.DRAW_COST, do_draw, Vector2(200, 40))
-	draw.add_theme_font_size_override("font_size", 16)
-	anchor(draw, 0, 0, 0, 0, 236, 48, 436, 88)
-	area.add_child(draw)
-	var odds := Label.new()
-	odds.text = "일반 60%% · 희귀 28%% · 영웅 10%% · 전설 2%%\n중복이면 조각 %d개를 돌려받아요. 스킨을 누르면 장착." % Logic.DUPLICATE_REFUND
-	odds.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
-	anchor(odds, 0, 0, 0, 0, 236, 94, 620, 130)
-	area.add_child(odds)
-	gacha_grid.columns = 8
-	gacha_grid.add_theme_constant_override("h_separation", 6)
-	gacha_grid.add_theme_constant_override("v_separation", 6)
-	anchor(gacha_grid, 0, 0, 0, 0, 236, 138, 620, 230)
-	area.add_child(gacha_grid)
-	for i in Logic.SKINS.size():
-		var b := Button.new()
-		b.custom_minimum_size = Vector2(38, 38)
-		b.pressed.connect(equip_skin.bind(i))
-		gacha_grid.add_child(b)
-	var close := button("닫기", close_gacha, Vector2(110, 34))
-	anchor(close, 1, 1, 1, 1, -126, -48, -16, -12)
-	area.add_child(close)
-	gacha_flash.color = Color(1, 1, 1, 0)
-	full(gacha_flash).mouse_filter = Control.MOUSE_FILTER_IGNORE
-	gacha_screen.add_child(gacha_flash)
+func _build_hatch(parent: Control) -> void:
+	full(hatch).visible = false
+	parent.add_child(hatch)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.01, 0.06, 0.95)
+	dim.gui_input.connect(func(e): if e is InputEventMouseButton and e.pressed: _hatch_tap())
+	hatch.add_child(full(dim))
+	hatch_rays = Rays.new()
+	full(hatch_rays).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hatch.add_child(hatch_rays)
+	hatch_view.stretch = true
+	anchor(hatch_view, 0.5, 0.5, 0.5, 0.5, -130, -150, 130, 110)
+	hatch_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hatch.add_child(hatch_view)
+	var sv := _mini_world(hatch_view, Vector3(0, 0.9, 3.4), -12.0)
+	sv.add_child(hatch_can)
+	sv.add_child(hatch_prize)
+	# The "egg": a soda can with a coloured band that starts to glow when something good is inside.
+	var body := cyl(hatch_can, 0.5, 1.1, Color("c8ccd4"), Vector3(0, 0.55, 0), Vector3.ZERO, -1.0, 24)
+	var bm := StandardMaterial3D.new()
+	bm.albedo_color = Color("c8ccd4")
+	bm.metallic = 0.9
+	bm.roughness = 0.25
+	body.material_override = bm
+	var band := cyl(hatch_can, 0.505, 0.55, Color("2a9a8a"), Vector3(0, 0.55, 0), Vector3.ZERO, -1.0, 24)
+	hatch_band = StandardMaterial3D.new()
+	hatch_band.albedo_color = Color("2a9a8a")
+	hatch_band.emission_enabled = true
+	hatch_band.emission = Color.BLACK
+	band.material_override = hatch_band
+	cyl(hatch_can, 0.44, 0.05, Color("e8eaef"), Vector3(0, 1.12, 0), Vector3.ZERO, -1.0, 24)
+	box(hatch_can, Vector3(0.18, 0.03, 0.1), Color("d0d4dc"), Vector3(0.1, 1.16, 0))
+	hatch_confetti = Confetti.new()
+	full(hatch_confetti).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hatch.add_child(hatch_confetti)
+	hatch_flash.color = Color(1, 1, 1, 0)
+	full(hatch_flash).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hatch.add_child(hatch_flash)
+	for spec in [[hatch_rarity, 40, 0.5, -170, -120], [hatch_name, 20, 0.5, 86, 110], [hatch_tag, 16, 0.5, 112, 132], [hatch_hint, 12, 1.0, -26, -8]]:
+		var l: Label = spec[0]
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		l.add_theme_font_size_override("font_size", spec[1])
+		l.add_theme_constant_override("outline_size", 8)
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		anchor(l, 0, spec[2], 1, spec[2], 0, spec[3], 0, spec[4])
+		hatch.add_child(l)
+
+
+func _hatch_tap() -> void:
+	if hatch_hint.visible:
+		hatch_tapped = true
+	else:
+		hatch_skip = true  # tap during the animation fast-forwards it
+
+
+func _hwait(sec: float) -> void:
+	var t := 0.0
+	while t < sec and not hatch_skip:
+		await get_tree().process_frame
+		t += get_process_delta_time()
+
+
+func _htween() -> Tween:
+	var tw := create_tween()
+	tw.set_speed_scale(10.0 if hatch_skip else 1.0)
+	tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	return tw
+
+
+func _pop_label(l: Label, text: String, c: Color) -> void:
+	l.text = text
+	l.add_theme_color_override("font_color", c)
+	l.pivot_offset = l.size / 2.0
+	l.scale = Vector2.ZERO
+	l.visible = true
+	var tw := _htween()
+	tw.tween_property(l, "scale", Vector2.ONE * 1.25, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(l, "scale", Vector2.ONE, 0.12)
+
+
+# Plays one reveal per result; intensity grows with rarity.
+func run_hatch(results: Array) -> void:
+	hatch_busy = true
+	hatch.show()
+	for r in results:
+		var i: int = r[0]
+		var sk: Array = Logic.SKINS[i]
+		var rar: int = sk[1]
+		var rc: Color = Logic.RARITY[rar][2]
+		hatch_skip = false
+		hatch_tapped = false
+		for l in [hatch_rarity, hatch_name, hatch_tag, hatch_hint]:
+			l.visible = false
+		hatch_rays.power = 0.0
+		hatch_band.emission = Color.BLACK
+		for ch in hatch_prize.get_children():
+			ch.queue_free()
+		hatch_can.visible = true
+		hatch_can.rotation = Vector3.ZERO
+		hatch_can.scale = Vector3.ONE
+		hatch_can.position = Vector3(0, 4.0, 0)
+		var drop := _htween()
+		drop.tween_property(hatch_can, "position:y", 0.0, 0.5).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+		await _hwait(0.15)
+		play("land_b", -2.0, 0.8)
+		await _hwait(0.45)
+		# Shakes: each stronger; the band glows the rarity colour as a tease.
+		var view_base := hatch_view.position
+		var shakes := 3 + (1 if rar == 3 else 0)
+		for k in shakes:
+			var amp := 0.14 + 0.09 * k
+			var tw := _htween()
+			tw.tween_property(hatch_can, "rotation:z", amp, 0.06)
+			tw.tween_property(hatch_can, "rotation:z", -amp, 0.12)
+			tw.tween_property(hatch_can, "rotation:z", 0.0, 0.07)
+			play(["land_a", "land_c"][k % 2], -2.0 + k, 1.0 + 0.12 * k)
+			if rar >= 1 and k >= shakes - 1 - rar:
+				hatch_band.emission = rc
+				hatch_band.emission_energy_multiplier = 0.6 + 0.6 * k
+			if rar == 3:
+				hatch_view.position += Vector2(randf_range(-4, 4), randf_range(-3, 3))
+			await _hwait(0.25 + 0.08 * k)
+			hatch_view.position = view_base
+		if rar == 3:
+			play("portal", 0.0, 1.3)
+			await _hwait(0.25)
+		# Burst.
+		hatch_can.visible = false
+		var center := hatch.size / 2.0 + Vector2(0, -20)
+		var flash := _htween()
+		for f in (3 if rar == 3 else 1):
+			flash.tween_property(hatch_flash, "color", Color(Color.WHITE.lerp(rc, 0.3), [0.9, 0.5, 0.35][f]), 0.05)
+			flash.tween_property(hatch_flash, "color", Color(rc, 0.0), [0.3, 0.15, 0.15][f])
+		play("pop", 0.0, 1.0 - 0.05 * rar)
+		if rar >= 1:
+			play("record", -2.0 + rar, [1.0, 0.95, 1.0, 1.2][rar])
+		hatch_confetti.burst(center, [20, 50, 100, 220][rar], [rc, rc.lightened(0.4), Color.WHITE] if rar < 3 else [Color("ff6a6a"), Color("ffd040"), Color("6aff8a"), Color("6ac8ff"), Color("c06aff")], [260.0, 340.0, 420.0, 520.0][rar])
+		if rar == 3:
+			hatch_confetti.rain(70, Color("ffd040"))
+			shake_ui(hatch, 10.0)
+		elif rar == 2:
+			shake_ui(hatch, 5.0)
+		hatch_rays.col = rc
+		hatch_rays.rainbow = rar == 3
+		hatch_rays.count = [0, 10, 14, 20][rar]
+		_htween().tween_property(hatch_rays, "power", 1.0 if rar > 0 else 0.0, 0.3)
+		var prize := make_cap_body(hatch_prize, i)
+		prize.position = Vector3(0, 0.6, 0)
+		prize.rotation.x = 0.5
+		prize.scale = Vector3.ZERO
+		var grow := _htween()
+		grow.tween_property(prize, "scale", Vector3.ONE * 4.2, 0.45).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
+		spin_boost = 10.0
+		_pop_label(hatch_rarity, Logic.RARITY[rar][0] + ("!!" if rar == 3 else "!" if rar >= 1 else ""), rc)
+		await _hwait(0.15)
+		_pop_label(hatch_name, sk[0], Color.WHITE)
+		_pop_label(hatch_tag, "중복 · 조각 +%d" % Logic.DUPLICATE_REFUND if r[1] else "NEW!", Color("a0a0b0") if r[1] else Color("ffe060"))
+		await _hwait(0.4)
+		hatch_skip = false
+		hatch_hint.text = "탭해서 계속" if r != results[-1] else "탭해서 닫기"
+		hatch_hint.visible = true
+		while not hatch_tapped:
+			hatch_prize.rotation.y += get_process_delta_time() * 1.5
+			await get_tree().process_frame
+		play("tap")
+	hatch.hide()
+	hatch_rays.power = 0.0
+	hatch_busy = false
+	_show_preview(skin)
+	refresh_gacha()
+
+
+func shake_ui(c: Control, strength: float) -> void:
+	var tw := _htween()
+	var base := c.position
+	for k in 8:
+		tw.tween_property(c, "position", base + Vector2(randf_range(-1, 1), randf_range(-1, 1)) * strength * (1.0 - k / 8.0), 0.03)
+	tw.tween_property(c, "position", base, 0.03)
 
 
 func open_gacha() -> void:
 	gacha_result.text = ""
+	gacha_info.text = "스킨을 누르면 이름이 보이고, 가진 스킨이면 장착돼요."
 	_show_preview(skin)
 	refresh_gacha()
 	gacha_screen.show()
 
 
 func close_gacha() -> void:
+	if hatch_busy:
+		return
 	gacha_screen.hide()
 	_refresh_sound_button()
 
@@ -1188,65 +1465,79 @@ func _show_preview(i: int) -> void:
 	var b := make_cap_body(gacha_view, i)
 	b.rotation.x = 0.35
 	b.scale = Vector3.ONE * 2.2
+	var sk: Array = Logic.SKINS[i]
+	gacha_result.add_theme_color_override("font_color", Logic.RARITY[sk[1]][2])
+	gacha_result.text = "장착 중: [%s] %s" % [Logic.RARITY[sk[1]][0], sk[0]]
 
 
 func refresh_gacha() -> void:
-	gacha_shards.text = "황금 조각 %d개" % shards
+	gacha_shards.text = "황금 조각 %d개  ·  보유 %d/%d" % [shards, owned.size(), Logic.SKINS.size()]
+	gacha_pity.text = "영웅 이상 확정까지 %d회" % maxi(1, Logic.PITY - pity_count)
 	for i in Logic.SKINS.size():
 		var sk: Array = Logic.SKINS[i]
 		var b: Button = gacha_grid.get_child(i)
 		var have := owned.has(i)
 		var sb := StyleBoxFlat.new()
 		sb.bg_color = sk[2] if have else Color("2a2448")
+		if have and sk[7]:
+			sb.bg_color = Color.from_hsv(fposmod(i * 0.13, 1.0), 0.5, 1.0)
 		sb.set_corner_radius_all(19)
 		sb.border_color = Color.WHITE if i == skin else Logic.RARITY[sk[1]][2]
 		sb.set_border_width_all(3 if i == skin else 2)
 		for st in ["normal", "hover", "pressed", "focus"]:
 			b.add_theme_stylebox_override(st, sb)
 		b.text = "" if have else "?"
-		b.tooltip_text = ("[%s] %s" % [Logic.RARITY[sk[1]][0], sk[0]]) if have else "아직 없음"
 
 
-func do_draw() -> void:
-	if shards < Logic.DRAW_COST:
-		play("tap", -4.0, 0.6)
-		gacha_result.add_theme_color_override("font_color", Color("ff9a8a"))
-		gacha_result.text = "조각이 모자라요. 코스 위 황금 뚜껑을 통과하거나 새 구간에 가 보세요."
+func do_draw(n: int) -> void:
+	if hatch_busy:
 		return
-	shards -= Logic.DRAW_COST
-	var i := Logic.draw_skin(randf(), randf())
-	var sk: Array = Logic.SKINS[i]
-	var dup := owned.has(i)
-	if dup:
-		shards += Logic.DUPLICATE_REFUND
-	else:
-		owned.append(i)
-		skin = i  # wear the new one right away
+	var price := Logic.DRAW_COST if n == 1 else Logic.MULTI_COST
+	if shards < price:
+		play("tap", -4.0, 0.6)
+		gacha_info.add_theme_color_override("font_color", Color("ff9a8a"))
+		gacha_info.text = "조각이 %d개 모자라요. 코스 위 황금 뚜껑을 통과하거나 새 구간에 가 보세요." % (price - shards)
+		return
+	gacha_info.remove_theme_color_override("font_color")
+	gacha_info.text = ""
+	shards -= price
+	var results := []
+	var best_new := -1
+	for k in n:
+		var min_r := 2 if pity_count >= Logic.PITY - 1 else 0
+		var i := Logic.draw_skin(randf(), randf(), min_r)
+		var rar: int = Logic.SKINS[i][1]
+		pity_count = 0 if rar >= 2 else pity_count + 1
+		var dup := owned.has(i)
+		if dup:
+			shards += Logic.DUPLICATE_REFUND
+		else:
+			owned.append(i)
+			if best_new < 0 or rar >= Logic.SKINS[best_new][1]:
+				best_new = i
+		results.append([i, dup])
+	if best_new >= 0 and Logic.SKINS[best_new][1] >= Logic.SKINS[skin][1]:
+		skin = best_new  # wear the best new one right away
+	results.sort_custom(func(a, b): return Logic.SKINS[a[0]][1] < Logic.SKINS[b[0]][1])  # save the best for last
 	save_game()
-	_show_preview(i)
-	spin_boost = 14.0
-	play("pop", 0.0, randf_range(0.95, 1.05))
-	if sk[1] >= 2:
-		play("record", 0.0, 1.0 if sk[1] == 2 else 1.2)
-	var rc: Color = Logic.RARITY[sk[1]][2]
-	gacha_flash.color = Color(rc, 0.0)
-	var tw := create_tween()
-	tw.tween_property(gacha_flash, "color:a", 0.55 + 0.15 * sk[1], 0.06)
-	tw.tween_property(gacha_flash, "color:a", 0.0, 0.5)
-	gacha_result.add_theme_color_override("font_color", rc)
-	gacha_result.text = "[%s] %s\n%s" % [Logic.RARITY[sk[1]][0], sk[0], "중복! 조각 %d개 돌려받음" % Logic.DUPLICATE_REFUND if dup else "새 스킨! 바로 장착했어요"]
 	refresh_gacha()
+	await run_hatch(results)
 
 
 func equip_skin(i: int) -> void:
+	var sk: Array = Logic.SKINS[i]
 	if not owned.has(i):
 		play("tap", -4.0, 0.6)
+		gacha_info.remove_theme_color_override("font_color")
+		gacha_info.text = "??? · %s 등급 스킨 (아직 없음)" % Logic.RARITY[sk[1]][0]
 		return
 	play("tap")
 	skin = i
 	save_game()
 	_show_preview(i)
 	refresh_gacha()
+	gacha_info.remove_theme_color_override("font_color")
+	gacha_info.text = "[%s] %s 장착!" % [Logic.RARITY[sk[1]][0], sk[0]]
 
 
 # ---------- screen, input, menus ----------
@@ -1310,7 +1601,9 @@ func _on_reset() -> void:
 
 func _on_key(key: int) -> void:
 	if gacha_screen.visible:
-		if key == KEY_ESCAPE:
+		if hatch_busy and key in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER]:
+			_hatch_tap()
+		elif key == KEY_ESCAPE:
 			close_gacha()
 		return
 	if title_screen.visible:
@@ -1923,7 +2216,7 @@ func buy(id: String) -> void:
 func save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted}))
+		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count}))
 
 
 func load_game() -> void:
@@ -1937,6 +2230,7 @@ func load_game() -> void:
 	shards = maxi(0, int(d.get("shards", 0)))
 	zones_seen = clampi(int(d.get("zones_seen", 0)), 0, Logic.ZONES.size() - 1)
 	muted = bool(d.get("muted", false))
+	pity_count = clampi(int(d.get("pity", 0)), 0, Logic.PITY)
 	var ow = d.get("owned", [0])
 	if ow is Array:
 		owned = []

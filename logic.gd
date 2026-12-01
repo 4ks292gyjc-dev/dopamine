@@ -211,13 +211,19 @@ const DUPLICATE_REFUND := 3
 
 
 # Rolls one skin: rarity by weight, then a uniform pick within that rarity.
-static func draw_skin(roll_rarity: float, roll_pick: float) -> int:
+const MULTI_DRAW := 5
+const MULTI_COST := 45  # five draws for the price of four and a half
+const PITY := 10  # at least one 영웅 or better within this many draws
+
+
+# Rolls one skin: rarity by weight (never below min_rarity, for the pity), then a uniform pick.
+static func draw_skin(roll_rarity: float, roll_pick: float, min_rarity := 0) -> int:
 	var total := 0.0
-	for r in RARITY:
-		total += r[1]
+	for i in range(min_rarity, RARITY.size()):
+		total += RARITY[i][1]
 	var t := roll_rarity * total
-	var rarity := 0
-	for i in RARITY.size():
+	var rarity := RARITY.size() - 1
+	for i in range(min_rarity, RARITY.size()):
 		if t < RARITY[i][1]:
 			rarity = i
 			break
