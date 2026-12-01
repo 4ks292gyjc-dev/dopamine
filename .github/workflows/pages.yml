@@ -1,0 +1,57 @@
+name: Web build to GitHub Pages
+
+on:
+  push:
+    branches: [claude/charming-rubin-9cugtm]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot 4.3 and its web export templates
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          echo "GODOT=$RUNNER_TEMP/Godot_v4.3-stable_linux.x86_64" >> "$GITHUB_ENV"
+          curl -sSL -o templates.tpz https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          dest="$HOME/.local/share/godot/export_templates/4.3.stable"
+          mkdir -p "$dest"
+          unzip -q -j templates.tpz 'templates/web_*' 'templates/version.txt' -d "$dest"
+
+      - name: Import assets and run rule tests
+        run: |
+          "$GODOT" --headless --import
+          "$GODOT" --headless --script res://tests/test_logic.gd
+
+      - name: Export web build
+        run: |
+          mkdir -p build/web
+          "$GODOT" --headless --export-release "Web" build/web/index.html
+          test -f build/web/index.wasm
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

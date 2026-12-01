@@ -300,6 +300,8 @@ func _build_world() -> void:
 	var bg := bg_layer
 	bg.layer = -1
 	pano.texture = PANO
+	pano.mouse_filter = Control.MOUSE_FILTER_IGNORE  # backdrops must not swallow taps meant for aiming
+	space_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pano.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	bg.add_child(pano)
 	# Space after the portal: a nebula tile plus two procedural star layers, all wrapping forever.
@@ -308,6 +310,7 @@ func _build_world() -> void:
 	for layer in [[SPACE, 1.0], [star_tile(11, 90, Color(0.7, 0.75, 1.0, 0.7)), 2.5], [star_tile(23, 40, Color.WHITE), 6.0]]:
 		var tr := TextureRect.new()
 		tr.texture = layer[0]
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		tr.stretch_mode = TextureRect.STRETCH_TILE
 		tr.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 		tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST

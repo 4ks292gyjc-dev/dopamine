@@ -3,8 +3,9 @@
 병뚜껑을 손가락으로 튕겨 멀리 보내고, 간 거리만큼 보증금(₩)을 받아 강화하는 증분 게임입니다. Godot 4.3(GL Compatibility)으로 만든 3D 장면을 640×360 해상도로 렌더링하고, 정수 배율로 확대해 픽셀이 살아 있는 "3D 도트" 느낌을 냅니다.
 
 ## 실행
-1. [Godot 4.3](https://godotengine.org/download)을 설치합니다.
-2. Godot에서 이 폴더의 `project.godot`을 열고 F5로 실행합니다.
+- **바로 플레이 (폰·태블릿·PC 브라우저)**: https://4ks292gyjc-dev.github.io/dopamine/
+  이 브랜치에 커밋이 올라가면 `.github/workflows/pages.yml`이 테스트, 웹 빌드, 배포를 자동으로 합니다.
+- **에디터에서 실행**: [Godot 4.3](https://godotengine.org/download/archive/4.3-stable/)을 설치하고 이 폴더의 `project.godot`을 연 뒤 F5를 누릅니다.
 
 ## 조작
 PC, 태블릿, 폰 어디서든 같은 방식으로 합니다. 화면 비율(16:9, 20:9, 4:3 등)에 맞춰 화면을 꽉 채우고, 폰에서는 노치 영역을 피해 UI를 배치합니다.
@@ -27,7 +28,7 @@ PC, 태블릿, 폰 어디서든 같은 방식으로 합니다. 화면 비율(16:
 ## 내보내기 (빌드)
 `export_presets.cfg`에 Web, Windows Desktop, Android, iOS 프리셋이 있습니다. Godot 에디터에서 **편집기 → 내보내기 템플릿 관리**로 4.3 템플릿을 설치한 뒤 **프로젝트 → 내보내기**에서 고르면 됩니다.
 
-- **Web**: 폰·태블릿·PC 브라우저에서 바로 실행됩니다. 결과물(`build/web/`)을 정적 호스팅에 올리면 됩니다.
+- **Web**: 폰·태블릿·PC 브라우저에서 바로 실행됩니다. 스레드를 쓰지 않는 빌드라 GitHub Pages 같은 일반 정적 호스팅에서 그대로 돌아갑니다. GitHub Actions가 자동으로 배포합니다.
 - **Android**: Android SDK와 서명 키(keystore)를 에디터 설정에 넣어야 합니다. 패키지 이름 `com.example.flick`는 출시 전에 바꾸세요.
 - **iOS**: macOS와 Xcode, Apple 개발자 계정이 필요합니다. 번들 ID도 바꾸세요.
 - 모바일은 가로 화면으로 고정됩니다(기기를 뒤집어도 가로 유지).
