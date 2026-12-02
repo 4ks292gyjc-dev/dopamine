@@ -122,6 +122,46 @@ func _init() -> void:
 	check(Logic.rebirth_points(1, Logic.PORTAL_M + 300.0) == 7, "points grow past the line")
 	check(Logic.perk_cost("p_money", 2) == 3 and is_equal_approx(Logic.perk_value("p_cheap", 8), 0.6), "perk costs and values")
 
+	# Ramps keep speed and launch; walls slow.
+	var ramps := Logic.obstacles_in(0.0, 3000.0).filter(func(o): return o[3])
+	var walls := Logic.obstacles_in(0.0, 3000.0).filter(func(o): return not o[3])
+	check(ramps.size() > 3 and walls.size() > 3, "both ramps and walls exist")
+	var rp_cap := Logic.new_cap(Vector2(300, 0))
+	rp_cap.pos = Vector2(Logic.px(ramps[0][0] - 0.2), Logic.ground_y(Logic.px(ramps[0][0])))
+	rp_cap.state = "slide"
+	var ramp_ev := ""
+	for i in 30:
+		var e := Logic.step(rp_cap, 1.0 / 60.0, lv)
+		if e != "":
+			ramp_ev = e
+	check(ramp_ev == "ramp" and rp_cap.vel.x > 250.0, "ramp launches without slowing")
+
+	# Surprise events are rare, zone-appropriate and do what they say.
+	var fired := 0
+	for k in 1000:
+		if Logic.roll_event(k / 1000.0, 0.5) >= 0.0:
+			fired += 1
+	check(fired == 40, "events fire 4% of throws")
+	check(Logic.event_for_zone(0, 0.5) == "" and Logic.event_for_zone(6, 0.1) == "comet", "zone decides the event")
+	var cat := Logic.new_cap(Vector2(100, 0))
+	Logic.apply_event(cat, "cat")
+	check(cat.vel.x > 300.0 and cat.vel.y < 0.0, "cat bats the cap forward")
+	var tr := Logic.new_cap(Vector2(100, 0))
+	tr.pos = Vector2(Logic.px(200.0), Logic.GROUND_Y)
+	Logic.apply_event(tr, "truck")
+	for i in 120:
+		Logic.step(tr, 1.0 / 60.0, lv)
+	check(Logic.meters(tr.pos.x) > 200.0 + 40.0 and tr.ride > 0.0, "truck carries the cap")
+	var wet := Logic.new_cap(Vector2(200, 0))
+	wet.pos = Vector2(Logic.px(200.0), Logic.GROUND_Y)
+	wet.state = "slide"
+	var dry := wet.duplicate(true)
+	Logic.apply_event(wet, "rain")
+	for i in 30:
+		Logic.step(wet, 1.0 / 60.0, lv)
+		Logic.step(dry, 1.0 / 60.0, lv)
+	check(wet.vel.x > dry.vel.x, "rain makes the floor slippery")
+
 	# Tech tree: children unlock once the parent has a level; every parent exists.
 	var levels := levels0()
 	check(Logic.unlocked("power", levels) and not Logic.unlocked("landing", levels), "root open, child locked")

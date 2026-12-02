@@ -153,8 +153,21 @@ var rebirths := 0
 var rp := 0
 var perks := {}
 var cycle_best := 0.0
-var fast := false
-var fast_btn: Button
+var hold_fast := false
+var fast_badge := Label.new()
+var live_money := Label.new()
+var live_shown := 0.0
+var live_target := 0.0
+var hud_coins: Confetti
+var throws_total := 0
+# Surprise event state for the current throw.
+var event_at := -1.0
+var flight_time := 0.0
+var event_roll := 0.0
+var event_nodes: Array = []  # [node, kind, life]
+var raining := false
+var rain_layer: RainLayer
+var rain_tint := ColorRect.new()
 var combo_label := Label.new()
 var run_lv := {}
 var rebirth_screen := Control.new()
@@ -262,6 +275,25 @@ func perk(id: String) -> float:
 
 func up_cost(id: String) -> int:
 	return int(Logic.cost(id, levels[id]) * perk("p_cheap"))
+
+
+func beginner_mult() -> float:
+	return 2.0 if throws_total < Logic.BEGINNER_THROWS else 1.0
+
+
+func cap_money(c: Dictionary) -> float:
+	return Logic.money(Logic.meters(c.pos.x), levels.deposit, c.bounces.size(), levels.collector) * Logic.combo_mult(c.best_combo) * perk("p_money") * beginner_mult()
+
+
+# Coins burst out of the live counter and it jumps; used on perfects and zone changes.
+func money_pop(strength := 1.0) -> void:
+	live_money.pivot_offset = live_money.size / 2.0
+	var tw := create_tween()
+	tw.tween_property(live_money, "scale", Vector2.ONE * (1.2 + 0.25 * strength), 0.06)
+	tw.tween_property(live_money, "scale", Vector2.ONE, 0.18)
+	var at := live_money.get_global_rect().get_center()
+	hud_coins.burst(at, int(8 + 14 * strength), [Color("ffd040"), Color("ffe890"), Color("f0a020")], 120.0 + 80.0 * strength)
+	live_shown = lerpf(live_shown, live_target, 0.6)  # the number leaps toward the new total
 
 
 func launch_speed() -> float:
@@ -599,6 +631,9 @@ func _make_obstacle(parent: Node3D, o: Array) -> void:
 	var p := Node3D.new()
 	p.position = Vector3(x, y, zc)
 	parent.add_child(p)
+	if o[3]:
+		_make_ramp(p, zi, w, h, dz)
+		return
 	match zi:
 		0:  # big eraser lying across the desk
 			box(p, Vector3(w, h, dz), Color("f6f0ea"), Vector3(0, h / 2.0, 0))
@@ -636,6 +671,34 @@ func _make_obstacle(parent: Node3D, o: Array) -> void:
 				sh.material_override = mat([Color("ffffff"), Color("c0f0ff"), Color("ffd0ff")][k], true)
 	for mi in p.find_children("*", "MeshInstance3D", true, false):
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+
+
+# Ramp: a sloped board the cap runs up and launches off, themed per zone.
+const RAMP_LOOK := [
+	[Color("3a6ad0"), Color("f4f0e8")],  # desk: a leaning book
+	[Color("9a6a3a"), Color("b0503a")],  # yard: plank on a brick
+	[Color("c8b088"), Color("706860")],  # alley: plywood
+	[Color("c89a60"), Color("e0c090")],  # shop: flattened box
+	[Color("ffd020"), Color("303030")],  # highway: loading ramp
+	[Color("6a6a80"), Color("60e0ff")],  # space: hull plate
+	[Color("8a7a6a"), Color("6a5a4a")],  # asteroid slab
+	[Color("a050c0"), Color("5a8a5a")],  # alien
+	[Color("70e8ff"), Color("ff80e0")],  # crystal
+	[Color("ffffff"), Color("c0f0ff")],  # rift
+]
+
+
+func _make_ramp(p: Node3D, zi: int, w: float, h: float, dz: float) -> void:
+	var length := maxf(w * 2.6, h * 2.2)
+	var ang := atan2(h * 1.6, length)
+	var look: Array = RAMP_LOOK[mini(zi, RAMP_LOOK.size() - 1)]
+	var board := box(p, Vector3(length, 0.06, dz), look[0], Vector3(0, h * 0.8, 0), Vector3(0, 0, ang))
+	if zi >= 5:
+		board.material_override = mat(look[0].lightened(0.1), true)
+	box(p, Vector3(0.18, h * 1.6, dz * 0.9), look[1], Vector3(length * 0.45, h * 0.8, 0))  # what props the high end up
+	for k in 3:  # arrow chevrons painted on the board
+		var t := -0.25 + 0.25 * k
+		box(p, Vector3(0.06, 0.02, dz * 0.5), Color("fff060"), Vector3(t * length, h * 0.8 + t * length * tan(ang) + 0.04, 0), Vector3(0, 0, ang))
 
 
 func _make_prop(p: Node3D, zone: int, rng: RandomNumberGenerator, small: bool) -> void:
@@ -922,10 +985,33 @@ func _build_ui() -> void:
 	anchor(pause_btn, 1, 0, 1, 0, -46, 8, -12, 38)
 	pause_btn.tooltip_text = "일시정지 (Esc)"
 	hud.add_child(pause_btn)
-	fast_btn = button("1배속", toggle_fast, Vector2(64, 30))
-	anchor(fast_btn, 1, 0, 1, 0, -118, 8, -52, 38)
-	fast_btn.tooltip_text = "재활용 %d회부터 2배속 (F)" % Logic.FAST_FORWARD_AT
-	hud.add_child(fast_btn)
+	# Hold the right edge of the screen during a throw for 2x, like shorts/reels.
+	anchor(fast_badge, 1, 0.5, 1, 0.5, -96, -14, -24, 14)
+	fast_badge.text = "2배속 ▶▶"
+	fast_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fast_badge.add_theme_font_size_override("font_size", 16)
+	fast_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fast_badge.visible = false
+	hud.add_child(fast_badge)
+	anchor(live_money, 0.5, 0, 0.5, 0, -160, 6, 160, 36)
+	live_money.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	live_money.add_theme_font_size_override("font_size", 24)
+	live_money.add_theme_color_override("font_color", Color("ffd860"))
+	live_money.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(live_money)
+	rain_tint.color = Color(0.35, 0.45, 0.7, 0.18)
+	full(rain_tint).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rain_tint.visible = false
+	root.add_child(rain_tint)
+	root.move_child(rain_tint, 0)
+	rain_layer = RainLayer.new()
+	full(rain_layer).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rain_layer.visible = false
+	root.add_child(rain_layer)
+	root.move_child(rain_layer, 1)
+	hud_coins = Confetti.new()
+	full(hud_coins).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(hud_coins)
 
 	hand.texture = preload("res://art/icon_power.png")
 	hand.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1235,8 +1321,6 @@ func refresh_rebirth() -> void:
 	rebirth_info.text = "%d회차 재활용 조건\n「%s」(%s)까지 가기\n\n이번 회차 최고: %s" % [rebirths + 1, where, Logic.distance_text(line), Logic.distance_text(cycle_best)]
 	if gain > 0:
 		rebirth_info.text += "\n얻을 포인트: %d (더 멀리 갈수록 늘어요)" % gain
-	if rebirths + 1 == Logic.FAST_FORWARD_AT:
-		rebirth_info.text += "\n이번 재활용으로 2배속이 열려요!"
 	rebirth_bar.max_value = line
 	rebirth_bar.value = minf(cycle_best, line)
 	rebirth_go.disabled = gain <= 0
@@ -1291,10 +1375,30 @@ func do_rebirth() -> void:
 	tw.tween_property(flash, "color", Color(0.5, 1.0, 0.75, 0.8), 0.08)
 	tw.tween_property(flash, "color", Color(0.5, 1.0, 0.75, 0.0), 0.6)
 	refresh_rebirth()
-	show_banner("♻ %d회 재활용! 포인트 +%d" % [rebirths, gain] + ("  ·  2배속 해금" if rebirths == Logic.FAST_FORWARD_AT else ""))
+	show_banner("♻ %d회 재활용! 포인트 +%d" % [rebirths, gain])
 
 
 # ---------- skin gacha ----------
+
+# Falling rain streaks over the scene during a shower event.
+class RainLayer extends Control:
+	var drops: Array = []
+
+	func _process(dt: float) -> void:
+		if not visible:
+			return
+		while drops.size() < 140:
+			drops.append(Vector2(randf() * (size.x + 80), randf() * size.y))
+		for i in drops.size():
+			drops[i] += Vector2(-90, 520) * dt
+			if drops[i].y > size.y:
+				drops[i] = Vector2(randf() * (size.x + 80), -10)
+		queue_redraw()
+
+	func _draw() -> void:
+		for d in drops:
+			draw_line(d, d + Vector2(-4, 14), Color(0.75, 0.85, 1.0, 0.45), 1.0)
+
 
 # Light rays spinning behind a reveal; rainbow for legendaries.
 class Rays extends Control:
@@ -1821,8 +1925,7 @@ func _on_key(key: int) -> void:
 			toggle_pause()
 		KEY_F11:
 			toggle_fullscreen()
-		KEY_F:
-			toggle_fast()
+
 		KEY_SPACE:
 			if state == FLY and not get_tree().paused:
 				use_fizz()
@@ -1916,6 +2019,13 @@ func start_aim() -> void:
 		c.trail.queue_free()
 	caps = []
 	collected = {}
+	for en in event_nodes:
+		if is_instance_valid(en[0]):
+			en[0].queue_free()
+	event_nodes = []
+	raining = false
+	rain_layer.visible = false
+	rain_tint.visible = false
 	for k in pickup_nodes:
 		if is_instance_valid(pickup_nodes[k]):
 			pickup_nodes[k].visible = true
@@ -1946,8 +2056,14 @@ func _unhandled_input(e: InputEvent) -> void:
 			launch()
 	elif state == AIM and dragging and e is InputEventMouseMotion:
 		drag_to = e.position
-	elif state == FLY and click and e.pressed:
-		use_fizz()
+	elif state == FLY and click:
+		var edge: bool = e.position.x > get_viewport().get_visible_rect().size.x * 0.82
+		if e.pressed and edge:
+			hold_fast = true
+		elif not e.pressed:
+			hold_fast = false
+		elif e.pressed:
+			use_fizz()
 
 
 # Drag toward where the cap should fly (like flicking it); length is power. A plain tap repeats
@@ -1993,8 +2109,14 @@ func launch() -> void:
 	last_zone = 0
 	portal_crossed = false
 	portal_warned = false
+	event_at = Logic.roll_event(randf(), randf())
+	event_roll = randf()
+	flight_time = 0.0
 	state = FLY
-	tip.text = ("탭" if touch else "클릭/Space") + ": 탄산 분사" if fizz_left > 0 else ""
+	tip.text = (("탭" if touch else "클릭/Space") + ": 탄산 분사  ·  " if fizz_left > 0 else "") + "오른쪽 끝 꾹: 2배속"
+	hold_fast = false
+	live_shown = 0.0
+	live_target = 0.0
 
 
 func use_fizz() -> void:
@@ -2082,6 +2204,118 @@ func cam_meters() -> float:
 	return (cam.position.x - 0.12 * cam.position.z) / S / Logic.PX_PER_M - Logic.START_X / Logic.PX_PER_M
 
 
+func _start_event(kind: String, lead: Dictionary) -> void:
+	var p := cap_pos3(lead)
+	if kind == "rain":
+		for c in caps:
+			Logic.apply_event(c, "rain")
+	else:
+		Logic.apply_event(lead, kind)
+	var root3 := Node3D.new()
+	root3.position = Vector3(p.x, height_at(Logic.meters(lead.pos.x)), p.z)
+	add_child(root3)
+	match kind:
+		"cat":
+			_build_cat(root3)
+			play("pop", 0.0, 1.3)
+			play("land_a", 0.0, 0.7)
+			show_banner("깜짝! 지나가던 고양이가 툭 쳐 줬어요")
+			spawn_effect("text", p + Vector3(0, 0.6, 0.2), Vector3.ZERO, "냥!")
+			event_nodes.append([root3, kind, 2.5, lead])  # runs alongside for a moment
+		"truck":
+			_build_truck(root3)
+			play("hit", 0.0, 0.6)
+			play("portal", -6.0, 0.6)
+			show_banner("깜짝! 트럭에 올라탔어요 (10초)")
+			event_nodes.append([root3, kind, 12.0, lead])
+		"rain":
+			raining = true
+			rain_layer.visible = true
+			rain_tint.visible = true
+			play("fizz", -4.0, 0.55)
+			show_banner("깜짝! 소나기 · 바닥이 미끄러워요")
+			root3.queue_free()
+		"comet":
+			_build_comet(root3)
+			play("portal", 0.0, 1.4)
+			show_banner("깜짝! 혜성에 올라탔어요")
+			event_nodes.append([root3, kind, 5.0, lead])
+	shake = 0.3
+
+
+func _build_cat(r: Node3D) -> void:
+	var cat := Node3D.new()
+	cat.position = Vector3(-0.15, 0, LANE_BACK - 0.25 - r.position.z)
+	cat.scale = Vector3.ONE * 1.6
+	r.add_child(cat)
+	var fur := Color("f0a050")
+	box(cat, Vector3(0.5, 0.26, 0.24), fur, Vector3(0, 0.2, 0))
+	box(cat, Vector3(0.24, 0.22, 0.22), fur, Vector3(0.3, 0.38, 0))
+	for z in [-0.07, 0.07]:
+		box(cat, Vector3(0.06, 0.08, 0.05), fur.darkened(0.2), Vector3(0.32, 0.52, z), Vector3(0, 0, 0.3))
+		box(cat, Vector3(0.03, 0.03, 0.02), Color("202020"), Vector3(0.42, 0.42, z * 0.8))
+	cyl(cat, 0.03, 0.4, fur.darkened(0.15), Vector3(-0.32, 0.38, 0), Vector3(0, 0, 0.6))
+	for x in [-0.15, 0.12]:
+		box(cat, Vector3(0.07, 0.12, 0.07), fur.lightened(0.2), Vector3(x, 0.05, 0.08))
+	var paw := box(cat, Vector3(0.07, 0.22, 0.07), fur.lightened(0.25), Vector3(0.36, 0.22, 0.12))
+	paw.name = "Paw"
+	var tw := create_tween()
+	tw.tween_property(paw, "rotation:z", -1.3, 0.12)
+	tw.tween_property(paw, "rotation:z", 0.0, 0.3)
+
+
+func _build_truck(r: Node3D) -> void:
+	var t := Node3D.new()
+	t.name = "Truck"
+	r.add_child(t)
+	box(t, Vector3(1.6, 0.25, 1.2), Color("6a6a74"), Vector3(-0.2, 0.42, 0))  # bed the cap rides on
+	box(t, Vector3(0.6, 0.7, 1.2), Color("2f6ad0"), Vector3(0.85, 0.6, 0))  # cab
+	box(t, Vector3(0.05, 0.35, 1.0), Color("bfe4ff"), Vector3(1.16, 0.75, 0))  # windscreen
+	for x in [-0.7, 0.75]:
+		for z in [-0.55, 0.55]:
+			cyl(t, 0.18, 0.12, Color("202020"), Vector3(x, 0.18, z), Vector3(PI / 2, 0, 0), -1.0, 12)
+
+
+func _build_comet(r: Node3D) -> void:
+	var c := Node3D.new()
+	c.name = "Comet"
+	r.add_child(c)
+	var core := ball(c, 0.3, Color("c8f0ff"), Vector3(0, -0.25, 0))
+	core.material_override = mat(Color("e8faff"), true)
+	var tail := cyl(c, 0.05, 2.4, Color.WHITE, Vector3(-1.3, -0.25, 0), Vector3(0, 0, PI / 2), 0.32, 12)
+	var tm := StandardMaterial3D.new()
+	tm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tm.albedo_color = Color(0.6, 0.85, 1.0, 0.5)
+	tail.material_override = tm
+	var l := OmniLight3D.new()
+	l.light_color = Color("a0e0ff")
+	l.light_energy = 2.0
+	l.omni_range = 4.0
+	c.add_child(l)
+
+
+func _update_events(dt: float) -> void:
+	for en in event_nodes:
+		en[2] -= dt
+		var n: Node3D = en[0]
+		if not is_instance_valid(n):
+			continue
+		if en.size() > 3:  # truck and comet follow their rider while the ride lasts
+			var c: Dictionary = en[3]
+			var riding: bool = c.get("ride", 0.0) > 0.0 or c.get("tow", 0.0) > 0.0 or (en[1] == "cat" and en[2] > 1.7)
+			if riding:
+				var p := cap_pos3(c)
+				n.position = Vector3(p.x, p.y if en[1] == "comet" else height_at(Logic.meters(c.pos.x)), p.z)
+			elif en[1] != "cat":
+				n.position.x += dt * 14.0  # drives / flies off ahead
+				if en[1] == "comet":
+					n.position.y += dt * 4.0
+		if en[2] <= 0.0:
+			n.queue_free()
+	event_nodes = event_nodes.filter(func(en): return en[2] > 0.0)
+
+
 func _collect(key: float, at: Vector3) -> void:
 	collected[key] = true
 	shards += 1
@@ -2110,6 +2344,16 @@ func cam_target() -> Vector3:
 func _physics_process(dt: float) -> void:
 	if state != FLY:
 		return
+	flight_time += dt
+	if event_at >= 0.0 and flight_time >= event_at and not caps.is_empty():
+		var lead := lead_cap()
+		if lead.state != "stop":
+			var kind := Logic.event_for_zone(Logic.zone_index(Logic.meters(lead.pos.x)), event_roll)
+			# the cat and the truck live on the floor: wait until the cap comes down to them
+			var low: bool = Logic.ground_y(lead.pos.x) - lead.pos.y < 40.0
+			if kind != "" and (low or kind == "rain" or kind == "comet"):
+				event_at = -1.0  # one surprise per throw at most
+				_start_event(kind, lead)
 	for c in caps:
 		if c.delay > 0.0:
 			c.delay -= dt
@@ -2137,6 +2381,7 @@ func _physics_process(dt: float) -> void:
 					spawn_effect("spark", p, Vector3(randf_range(-1.5, 1.5), randf_range(0.5, 2.5), randf_range(-0.6, 0.6)))
 				if c == lead_cap():
 					spawn_effect("text", p + Vector3(0, 0.45, 0.2), Vector3.ZERO, "퍼펙트!" if c.combo < 2 else "퍼펙트 x%d" % c.combo)
+					money_pop(minf(1.0, 0.3 + 0.1 * c.combo))
 			"land":
 				var now := Time.get_ticks_msec()
 				if now - last_land_sfx > 45:  # six caps landing together shouldn't stack into noise
@@ -2146,6 +2391,12 @@ func _physics_process(dt: float) -> void:
 				spawn_effect("ring", Vector3(p.x, p.y - 0.03, p.z))
 				for i in 5:
 					spawn_effect("dust", p, Vector3(randf_range(-0.8, 0.8), randf_range(0.4, 1.4), randf_range(-0.5, 0.5)))
+			"ramp":
+				play("flick", 0.0, 1.35)
+				play("land_b", -2.0, 0.8)
+				spawn_effect("text", p + Vector3(0, 0.45, 0.2), Vector3.ZERO, "점프!")
+				for i in 8:
+					spawn_effect("spark", p, Vector3(randf_range(-1.0, 1.0), randf_range(1.0, 3.0), randf_range(-0.5, 0.5)))
 			"hit":
 				shake = 0.25
 				play("hit", 0.0, randf_range(0.9, 1.1))
@@ -2161,15 +2412,12 @@ func _physics_process(dt: float) -> void:
 		finish()
 
 
-func toggle_fast() -> void:
-	if rebirths < Logic.FAST_FORWARD_AT:
-		return
-	fast = not fast
-	save_game()
-
-
 func _process(dt: float) -> void:
-	Engine.time_scale = 2.0 if fast and state == FLY and rebirths >= Logic.FAST_FORWARD_AT and not get_tree().paused else 1.0
+	_update_events(dt)
+	var any_burn := caps.any(func(c): return c.get("thrust", 0.0) > 0.0)
+	var want_fast := (hold_fast or Input.is_key_pressed(KEY_F)) and state == FLY and not any_burn and not get_tree().paused
+	Engine.time_scale = 2.0 if want_fast else 1.0
+	fast_badge.visible = want_fast
 	var target := cam_target()
 	var ease := 1.0 - exp(-6.0 * dt)
 	var glided := cam.position.lerp(target, ease)
@@ -2209,6 +2457,8 @@ func _process(dt: float) -> void:
 
 	for c in caps:
 		var p := cap_pos3(c)
+		if c.get("ride", 0.0) > 0.0:
+			p.y += 0.55  # sitting on the truck bed
 		c.node.position = p
 		var body: Node3D = c.node.get_node("Body")
 		if c.state == "fly":
@@ -2357,10 +2607,11 @@ func finish() -> void:
 	var blocked := false
 	for c in caps:
 		var m := Logic.meters(c.pos.x)
-		earned += int(Logic.money(m, levels.deposit, c.bounces.size(), levels.collector) * Logic.combo_mult(c.best_combo) * perk("p_money"))
+		earned += int(cap_money(c))
 		far = maxf(far, m)
 		blocked = blocked or c.blocked
 	money += earned
+	throws_total += 1
 	var record := far > best and far > 1.0
 	if record:
 		shards += 2
@@ -2372,7 +2623,11 @@ func finish() -> void:
 	save_game()
 	state = RESULT
 	tip.text = ""
-	var line := "%s   +₩%d" % [Logic.distance_text(far), earned]
+	raining = false
+	rain_layer.visible = false
+	rain_tint.visible = false
+	hold_fast = false
+	var line := "%s   +₩%d" % [Logic.distance_text(far), earned] + ("  (초보 x2)" if throws_total <= Logic.BEGINNER_THROWS else "")
 	tree_title.text = "이번 판 " + line + ("   ★ 최고 기록!" if record else "")
 	result_label.text = line
 	var affordable := 0
@@ -2396,9 +2651,8 @@ func update_hud() -> void:
 	var flying := state == FLY and not caps.is_empty()
 	for l in [dist_label, mult_label, bounce_label, speed_gauge, fizz_gauge, tip, pause_btn, combo_label]:
 		l.visible = state != RESULT and not title_screen.visible
-	fast_btn.visible = pause_btn.visible and rebirths >= Logic.FAST_FORWARD_AT
-	fast_btn.text = "2배속" if fast else "1배속"
 	combo_label.text = ""
+	live_money.visible = state == FLY and not title_screen.visible
 	tip.visible = tip.visible and tip.text != ""
 	if flying:
 		var lead := lead_cap()
@@ -2406,6 +2660,11 @@ func update_hud() -> void:
 		var zi := Logic.zone_index(m)
 		var z: Array = Logic.ZONES[zi]
 		dist_label.text = Logic.distance_text(m)
+		live_target = 0.0
+		for cc in caps:
+			live_target += cap_money(cc)
+		live_shown = lerpf(live_shown, live_target, 1.0 - exp(-8.0 * get_process_delta_time()))
+		live_money.text = "₩ +" + Logic.grouped(int(live_shown)) + ("  (초보 x2)" if beginner_mult() > 1.0 else "")
 		if lead.combo >= 1:
 			combo_label.text = "퍼펙트 x%d  ·  보증금 x%.2f" % [lead.combo, Logic.combo_mult(lead.combo)]
 		elif lead.best_combo >= 2:
@@ -2424,6 +2683,7 @@ func update_hud() -> void:
 			fl.tween_property(flash, "color:a", 0.0, 0.7)
 		if zi != last_zone:
 			last_zone = zi
+			money_pop(1.5)
 			if zi > zones_seen:  # first time here: a few shards for the gacha
 				zones_seen = zi
 				shards += 5
@@ -2457,7 +2717,7 @@ func buy(id: String) -> void:
 func save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count, "rebirths": rebirths, "rp": rp, "perks": perks, "cycle_best": cycle_best, "fast": fast}))
+		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count, "rebirths": rebirths, "rp": rp, "perks": perks, "cycle_best": cycle_best, "throws": throws_total}))
 
 
 func load_game() -> void:
@@ -2475,7 +2735,7 @@ func load_game() -> void:
 	rebirths = maxi(0, int(d.get("rebirths", 0)))
 	rp = maxi(0, int(d.get("rp", 0)))
 	cycle_best = float(d.get("cycle_best", best))
-	fast = bool(d.get("fast", false))
+	throws_total = maxi(0, int(d.get("throws", 0)))
 	var pk = d.get("perks", {})
 	if pk is Dictionary:
 		for id in Logic.PERKS:

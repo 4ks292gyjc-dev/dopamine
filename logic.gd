@@ -7,16 +7,17 @@ const GROUND_Y := 150.0
 const PX_PER_M := 10.0
 const START_X := 40.0
 const PORTAL_M := 1500.0
+const BEGINNER_THROWS := 8  # the first throws pay double so early upgrades come fast
 const DRAG := 0.00025  # air drag per px of speed, so speed and distance cannot run away
 
 # id: [name, max level, base cost, parent id ("" = root), cost growth per level]
 const UPGRADES := {
 	"power": ["손가락 근력", 100, 10.0, "", 1.21],
-	"landing": ["착지 보정", 10, 40.0, "power", 1.45],
-	"deposit": ["보증금 단가", 100, 50.0, "power", 1.24],
-	"bounce": ["튕김 탄성", 12, 60.0, "power", 1.45],
+	"landing": ["착지 보정", 10, 25.0, "power", 1.45],
+	"deposit": ["보증금 단가", 100, 30.0, "power", 1.24],
+	"bounce": ["튕김 탄성", 12, 35.0, "power", 1.45],
 	"armor": ["강철 뚜껑", 10, 300.0, "landing", 1.50],
-	"fizz": ["탄산 분사", 10, 250.0, "power", 1.80],
+	"fizz": ["탄산 분사", 10, 150.0, "power", 1.80],
 	"collector": ["튕김 보너스", 15, 800.0, "deposit", 1.45],
 	"sixpack": ["식스팩", 5, 2000.0, "collector", 3.50],
 	"slick": ["왁스 코팅", 12, 200.0, "bounce", 1.45],
@@ -44,6 +45,7 @@ const ZONES := [
 const OBSTACLE_BLOCK := 40.0
 const QUIET := [[24.0, 36.0], [PORTAL_M - 15.0, PORTAL_M + 10.0]]  # no obstacles at the window or the portal
 
+const RAMP_SHARE := 0.3
 static var _obstacle_cache := {}
 
 
@@ -157,7 +159,7 @@ static func obstacles_in(m0: float, m1: float) -> Array:
 				for q in QUIET:
 					quiet = quiet or (m > q[0] and m < q[1])
 				if not quiet:
-					list.append([m, rng.randf_range(0.3, 0.8), rng.randf_range(2.0, 3.0 + zi * 0.4)])
+					list.append([m, rng.randf_range(0.3, 0.8), rng.randf_range(2.0, 3.0 + zi * 0.4), rng.randf() < RAMP_SHARE])
 			_obstacle_cache[b] = list
 		for o in _obstacle_cache[b]:
 			if o[0] + o[1] >= m0 and o[0] <= m1:
@@ -240,7 +242,6 @@ static func draw_skin(roll_rarity: float, roll_pick: float, min_rarity := 0) -> 
 # Rebirth (재활용): reach the line for this rebirth in the current cycle to reset upgrades and
 # money for points that buy permanent perks. Lines walk down the course, then keep growing.
 const REBIRTH_LINES := [800.0, PORTAL_M, 2400.0, 3100.0, 3700.0, 4200.0]
-const FAST_FORWARD_AT := 3  # rebirths needed for the 2x speed toggle
 
 
 static func rebirth_line(n: int) -> float:
@@ -282,6 +283,48 @@ static func perk_value(id: String, lv: int) -> float:
 	return 0.0
 
 
+# Surprise events: rare on purpose, at most one per throw. Which one depends on where the
+# lead cap is when it fires.
+const EVENT_CHANCE := 0.04
+const COMET_PULL := 450.0
+
+
+static func roll_event(r: float, r_time: float) -> float:
+	return lerpf(1.2, 4.0, r_time) if r < EVENT_CHANCE else -1.0  # seconds into the flight, or -1
+
+
+static func event_for_zone(zi: int, r: float) -> String:
+	var pool := []
+	if zi >= 1 and zi <= 3:
+		pool.append("cat")
+	if zi >= 2 and zi <= 4:
+		pool.append("truck")
+	if zi >= 1 and zi <= 4:
+		pool.append("rain")
+	if zi >= 5:
+		pool.append("comet")
+	return "" if pool.is_empty() else pool[mini(int(r * pool.size()), pool.size() - 1)]
+
+
+static func apply_event(cap: Dictionary, kind: String) -> void:
+	match kind:
+		"cat":  # a passing cat bats the cap along
+			cap.vel.x += 220.0 + 0.4 * maxf(cap.vel.x, 0.0)
+			cap.vel.y = minf(cap.vel.y, -160.0)
+			cap.state = "fly"
+		"truck":  # hitches a ride for 10 seconds
+			cap.ride = 10.0
+			cap.ride_speed = maxf(cap.vel.x, 260.0)
+			cap.vel = Vector2.ZERO
+			cap.state = "slide"
+		"rain":  # wet floor: half the friction for the rest of the throw
+			cap.slip = 0.5
+		"comet":
+			cap.tow = 4.0
+			cap.vel.y = minf(cap.vel.y, -80.0)
+			cap.state = "fly"
+
+
 static func new_cap(vel: Vector2) -> Dictionary:
 	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": [], "hit": {}, "blocked": false, "combo": 0, "best_combo": 0}
 
@@ -293,6 +336,21 @@ static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 	var m0 := meters(cap.pos.x)
 	var zone := zone_at(m0)
 	var event := ""
+	if cap.get("ride", 0.0) > 0.0:  # on a truck: carried along the floor, over obstacles
+		cap.ride -= dt
+		cap.pos.x += cap.ride_speed * dt
+		cap.pos.y = ground_y(cap.pos.x)
+		if cap.ride <= 0.0:
+			cap.vel = Vector2(cap.ride_speed, -80.0)
+			cap.state = "fly"
+		elif meters(cap.pos.x) >= PORTAL_M - 1.0 and lv.portal_key == 0:
+			cap.ride = 0.0
+		return ""
+	if cap.get("tow", 0.0) > 0.0:  # riding a comet: steady pull, gravity mostly cancelled
+		cap.tow -= dt
+		cap.vel.x += COMET_PULL * dt
+		cap.vel.y += (-0.9 * GRAVITY * zone[5] - cap.vel.y * 2.0 - 30.0) * dt
+		cap.state = "fly"
 	if cap.get("thrust", 0.0) > 0.0:
 		var burn := minf(dt, cap.thrust)
 		cap.thrust -= burn
@@ -317,7 +375,7 @@ static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 				cap.combo = 0
 				event = "land"
 	else:
-		var decel: float = zone[2] * value("slick", lv.slick) * GRAVITY * zone[5] + DRAG * zone[6] * value("air", lv.air) * cap.vel.x * cap.vel.x
+		var decel: float = zone[2] * cap.get("slip", 1.0) * value("slick", lv.slick) * GRAVITY * zone[5] + DRAG * zone[6] * value("air", lv.air) * cap.vel.x * cap.vel.x
 		cap.vel.x = maxf(0.0, cap.vel.x - decel * dt)
 		cap.pos.x += cap.vel.x * dt
 		if cap.pos.y < ground_y(cap.pos.x):  # slid off a ledge (desk edge): fall
@@ -337,11 +395,15 @@ static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 	for o in obstacles_in(m0, m1):
 		if not cap.hit.has(o[0]) and height < o[2] and m1 >= o[0]:
 			cap.hit[o[0]] = true
-			cap.combo = 0
-			cap.vel.x *= value("armor", lv.armor)
-			cap.vel.y = minf(cap.vel.y, -40.0 - cap.vel.x * 0.15)  # knocked up a little
 			cap.state = "fly"
-			event = "hit"
+			if o[3]:  # ramp: keeps speed and throws the cap up
+				cap.vel.y = minf(cap.vel.y, -maxf(cap.vel.x * 0.7, 120.0))
+				event = "ramp"
+			else:
+				cap.combo = 0
+				cap.vel.x *= value("armor", lv.armor)
+				cap.vel.y = minf(cap.vel.y, -40.0 - cap.vel.x * 0.15)  # knocked up a little
+				event = "hit"
 	return event
 
 
