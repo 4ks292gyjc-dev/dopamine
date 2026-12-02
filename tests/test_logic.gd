@@ -91,6 +91,7 @@ func _init() -> void:
 	check(Logic.distance_text(30.0) == "1.50 m", "window at 1.5 m")
 	check(Logic.distance_text(Logic.PORTAL_M + 100.0) == "1,000 km", "space in km")
 	check(Logic.grouped(1234567) == "1,234,567", "thousands separators")
+	check(Logic.distance_text(Logic.PORTAL_M) == "75.00 m", "the portal line reads 75 m")
 
 	# Golden caps exist along the course and are deterministic.
 	var pk: Array = Logic.pickups_in(0.0, 1000.0)
@@ -103,6 +104,23 @@ func _init() -> void:
 	for roll in [0.1, 0.5, 0.7, 0.95, 0.99]:
 		var k := Logic.draw_skin(roll, 0.99)
 		check(k >= 0 and k < Logic.SKINS.size(), "draw returns a skin index")
+
+	# Perfect bounce: a shallow fast landing keeps speed and builds a combo; a steep one resets it.
+	var pc := Logic.new_cap(Vector2(300, 60))
+	pc.pos = Vector2(Logic.px(50.0), Logic.GROUND_Y - 1.0)
+	check(Logic.step(pc, 1.0 / 60.0, lv) == "perfect" and pc.combo == 1 and pc.vel.x > 300.0 * 0.93, "shallow landing is perfect")
+	var sc := Logic.new_cap(Vector2(100, 200))
+	sc.pos = Vector2(Logic.px(50.0), Logic.GROUND_Y - 1.0)
+	sc.combo = 3
+	check(Logic.step(sc, 1.0 / 60.0, lv) == "land" and sc.combo == 0, "steep landing breaks the combo")
+	check(is_equal_approx(Logic.combo_mult(10), 1.5) and is_equal_approx(Logic.combo_mult(99), 2.0), "combo multiplier caps at x2")
+
+	# Rebirth lines walk down the course and keep rising; points need the line.
+	check(Logic.rebirth_line(0) == 800.0 and Logic.rebirth_line(1) == Logic.PORTAL_M, "first lines: highway, portal")
+	check(Logic.rebirth_line(8) > Logic.rebirth_line(7) and Logic.rebirth_line(7) > Logic.rebirth_line(5), "lines keep rising")
+	check(Logic.rebirth_points(0, 799.0) == 0 and Logic.rebirth_points(0, 800.0) == 3, "points need the line")
+	check(Logic.rebirth_points(1, Logic.PORTAL_M + 300.0) == 7, "points grow past the line")
+	check(Logic.perk_cost("p_money", 2) == 3 and is_equal_approx(Logic.perk_value("p_cheap", 8), 0.6), "perk costs and values")
 
 	# Tech tree: children unlock once the parent has a level; every parent exists.
 	var levels := levels0()

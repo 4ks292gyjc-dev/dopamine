@@ -148,6 +148,22 @@ var gacha_flash := ColorRect.new()
 var title_shards := Label.new()
 var sound_button := Button.new()
 var spin_boost := 0.0
+# Rebirth (재활용) and its permanent perks.
+var rebirths := 0
+var rp := 0
+var perks := {}
+var cycle_best := 0.0
+var fast := false
+var fast_btn: Button
+var combo_label := Label.new()
+var run_lv := {}
+var rebirth_screen := Control.new()
+var rebirth_info := Label.new()
+var rebirth_bar := ProgressBar.new()
+var rebirth_go := Button.new()
+var rebirth_armed := false
+var perk_rows := {}
+var rp_label := Label.new()
 var reset_armed := false
 var hand := TextureRect.new()
 var pause_btn: Button
@@ -240,7 +256,25 @@ func play(id: String, db := 0.0, pitch := 1.0) -> void:
 			return
 
 
+func perk(id: String) -> float:
+	return Logic.perk_value(id, perks.get(id, 0))
+
+
+func up_cost(id: String) -> int:
+	return int(Logic.cost(id, levels[id]) * perk("p_cheap"))
+
+
+func launch_speed() -> float:
+	return Logic.value("power", levels.power) * perk("p_power")
+
+
+func fizz_cap() -> int:
+	return int(Logic.value("fizz", levels.fizz) + perk("p_fizz"))
+
+
 func _ready() -> void:
+	for id in Logic.PERKS:
+		perks[id] = 0
 	for id in Logic.UPGRADES:
 		levels[id] = 0
 	load_game()
@@ -852,7 +886,12 @@ func _build_ui() -> void:
 	dist_label.add_theme_font_size_override("font_size", 24)
 	anchor(mult_label, 0, 0, 0, 0, 26, 34)
 	mult_label.add_theme_color_override("font_color", Color("ffe080"))
-	anchor(bounce_label, 0, 0, 0, 0, 26, 52)
+	anchor(combo_label, 0, 0, 0, 0, 26, 52)
+	combo_label.add_theme_color_override("font_color", Color("ffe060"))
+	combo_label.add_theme_font_size_override("font_size", 16)
+	combo_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(combo_label)
+	anchor(bounce_label, 0, 0, 0, 0, 26, 74)
 	bounce_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
 	anchor(tip, 0, 1, 0, 1, 26, -30, 26, -8)
 	var tip_bg := StyleBoxFlat.new()
@@ -883,6 +922,10 @@ func _build_ui() -> void:
 	anchor(pause_btn, 1, 0, 1, 0, -46, 8, -12, 38)
 	pause_btn.tooltip_text = "일시정지 (Esc)"
 	hud.add_child(pause_btn)
+	fast_btn = button("1배속", toggle_fast, Vector2(64, 30))
+	anchor(fast_btn, 1, 0, 1, 0, -118, 8, -52, 38)
+	fast_btn.tooltip_text = "재활용 %d회부터 2배속 (F)" % Logic.FAST_FORWARD_AT
+	hud.add_child(fast_btn)
 
 	hand.texture = preload("res://art/icon_power.png")
 	hand.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -898,6 +941,7 @@ func _build_ui() -> void:
 	_build_pause(root)
 	_build_title(root)
 	_build_gacha(root)
+	_build_rebirth(root)
 
 
 # Shown when every cap has stopped: throw again right away, or go spend the money.
@@ -990,6 +1034,9 @@ func _build_tree(root: Control) -> void:
 	panel.add_child(tree_info)
 	area.add_child(panel)
 
+	var rb := button("♻ 재활용", open_rebirth, Vector2(96, 28))
+	anchor(rb, 1, 0, 1, 0, -112, 10, -16, 38)
+	area.add_child(rb)
 	anchor(buy_button, 1, 1, 1, 1, -166, -88, -16, -54)
 	buy_button.pressed.connect(func(): buy(selected))
 	area.add_child(buy_button)
@@ -1090,6 +1137,161 @@ func go_home() -> void:
 	title_screen.show()
 	_refresh_sound_button()
 	update_hud()
+
+
+# ---------- rebirth (재활용) ----------
+
+func _build_rebirth(root: Control) -> void:
+	full(rebirth_screen).visible = false
+	root.add_child(rebirth_screen)
+	var bg := ColorRect.new()
+	bg.color = Color("10241e")
+	rebirth_screen.add_child(full(bg))
+	var area := safe_area(rebirth_screen)
+	area.mouse_filter = Control.MOUSE_FILTER_PASS
+	var title := Label.new()
+	title.text = "♻ 재활용"
+	title.add_theme_font_size_override("font_size", 24)
+	anchor(title, 0, 0, 0, 0, 16, 8)
+	area.add_child(title)
+	rp_label.add_theme_color_override("font_color", Color("7cf0b0"))
+	rp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	anchor(rp_label, 1, 0, 1, 0, -300, 14, -16, 32)
+	area.add_child(rp_label)
+
+	var left := PanelContainer.new()
+	left.add_theme_stylebox_override("panel", panel_style(Color("7cf0b0")))
+	anchor(left, 0, 0, 0, 0, 16, 44, 286, 300)
+	area.add_child(left)
+	var lb := VBoxContainer.new()
+	lb.add_theme_constant_override("separation", 8)
+	left.add_child(lb)
+	rebirth_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rebirth_info.custom_minimum_size = Vector2(250, 120)
+	lb.add_child(rebirth_info)
+	rebirth_bar.custom_minimum_size = Vector2(250, 14)
+	rebirth_bar.show_percentage = false
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color("7cf0b0")
+	var back := StyleBoxFlat.new()
+	back.bg_color = Color(1, 1, 1, 0.12)
+	rebirth_bar.add_theme_stylebox_override("fill", fill)
+	rebirth_bar.add_theme_stylebox_override("background", back)
+	lb.add_child(rebirth_bar)
+	rebirth_go.custom_minimum_size = Vector2(250, 40)
+	rebirth_go.add_theme_font_size_override("font_size", 16)
+	rebirth_go.pressed.connect(do_rebirth)
+	lb.add_child(rebirth_go)
+	var keep := Label.new()
+	keep.text = "초기화: 보증금, 업그레이드, 이번 회차 기록\n유지: 스킨, 황금 조각, 역대 최고 기록, 영구 강화"
+	keep.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
+	keep.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	keep.custom_minimum_size = Vector2(250, 0)
+	lb.add_child(keep)
+
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 4)
+	anchor(list, 0, 0, 1, 0, 298, 44, -16, 300)
+	area.add_child(list)
+	var head := Label.new()
+	head.text = "영구 강화 (재활용 포인트로 구매, 재활용해도 유지)"
+	head.add_theme_color_override("font_color", Color("7cf0b0"))
+	list.add_child(head)
+	for id in Logic.PERKS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		var info := Label.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.clip_text = true
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(92, 30)
+		b.pressed.connect(buy_perk.bind(id))
+		row.add_child(info)
+		row.add_child(b)
+		list.add_child(row)
+		perk_rows[id] = [info, b]
+	var close := button("닫기", close_rebirth, Vector2(110, 34))
+	anchor(close, 1, 1, 1, 1, -126, -48, -16, -12)
+	area.add_child(close)
+
+
+func open_rebirth() -> void:
+	rebirth_armed = false
+	refresh_rebirth()
+	rebirth_screen.show()
+
+
+func close_rebirth() -> void:
+	rebirth_screen.hide()
+	refresh_tree()
+
+
+func refresh_rebirth() -> void:
+	var line := Logic.rebirth_line(rebirths)
+	var zi := Logic.zone_index(line)
+	var gain := Logic.rebirth_points(rebirths, cycle_best)
+	rp_label.text = "재활용 포인트 %d  ·  %d회 재활용" % [rp, rebirths]
+	var where: String = Logic.ZONES[zi][1] if Logic.ZONES[zi][0] == line else Logic.distance_text(line)
+	rebirth_info.text = "%d회차 재활용 조건\n「%s」(%s)까지 가기\n\n이번 회차 최고: %s" % [rebirths + 1, where, Logic.distance_text(line), Logic.distance_text(cycle_best)]
+	if gain > 0:
+		rebirth_info.text += "\n얻을 포인트: %d (더 멀리 갈수록 늘어요)" % gain
+	if rebirths + 1 == Logic.FAST_FORWARD_AT:
+		rebirth_info.text += "\n이번 재활용으로 2배속이 열려요!"
+	rebirth_bar.max_value = line
+	rebirth_bar.value = minf(cycle_best, line)
+	rebirth_go.disabled = gain <= 0
+	rebirth_go.text = ("정말 재활용? 한 번 더 누르기" if rebirth_armed else "재활용하기  +%d 포인트" % gain) if gain > 0 else "아직 기준선에 못 갔어요"
+	for id in Logic.PERKS:
+		var d: Array = Logic.PERKS[id]
+		var lv: int = perks[id]
+		var info: Label = perk_rows[id][0]
+		var b: Button = perk_rows[id][1]
+		info.text = "%s  Lv %d/%d  ·  %s" % [d[0], lv, d[1], d[3]]
+		if lv >= d[1]:
+			b.text = "MAX"
+			b.disabled = true
+		else:
+			var c := Logic.perk_cost(id, lv)
+			b.text = "강화 %dP" % c
+			b.disabled = rp < c
+
+
+func buy_perk(id: String) -> void:
+	var c := Logic.perk_cost(id, perks[id])
+	if rp < c or perks[id] >= Logic.PERKS[id][1]:
+		play("tap", -4.0, 0.6)
+		return
+	rp -= c
+	perks[id] += 1
+	play("pop", -2.0, 1.1)
+	save_game()
+	refresh_rebirth()
+
+
+func do_rebirth() -> void:
+	var gain := Logic.rebirth_points(rebirths, cycle_best)
+	if gain <= 0:
+		return
+	if not rebirth_armed:  # two presses, it wipes upgrades
+		rebirth_armed = true
+		play("tap")
+		refresh_rebirth()
+		return
+	rebirth_armed = false
+	rp += gain
+	rebirths += 1
+	money = int(perk("p_start"))
+	for id in levels:
+		levels[id] = 0
+	cycle_best = 0.0
+	save_game()
+	play("record", 0.0, 1.1)
+	play("pop", 0.0, 0.9)
+	var tw := create_tween()
+	tw.tween_property(flash, "color", Color(0.5, 1.0, 0.75, 0.8), 0.08)
+	tw.tween_property(flash, "color", Color(0.5, 1.0, 0.75, 0.0), 0.6)
+	refresh_rebirth()
+	show_banner("♻ %d회 재활용! 포인트 +%d" % [rebirths, gain] + ("  ·  2배속 해금" if rebirths == Logic.FAST_FORWARD_AT else ""))
 
 
 # ---------- skin gacha ----------
@@ -1600,6 +1802,10 @@ func _on_reset() -> void:
 
 
 func _on_key(key: int) -> void:
+	if rebirth_screen.visible:
+		if key == KEY_ESCAPE:
+			close_rebirth()
+		return
 	if gacha_screen.visible:
 		if hatch_busy and key in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER]:
 			_hatch_tap()
@@ -1615,6 +1821,8 @@ func _on_key(key: int) -> void:
 			toggle_pause()
 		KEY_F11:
 			toggle_fullscreen()
+		KEY_F:
+			toggle_fast()
 		KEY_SPACE:
 			if state == FLY and not get_tree().paused:
 				use_fizz()
@@ -1651,6 +1859,8 @@ func node_style(border: Color, fill: Color) -> StyleBoxFlat:
 
 func refresh_tree() -> void:
 	tree_money.text = "₩ %d" % money
+	var line := Logic.rebirth_line(rebirths)
+	tree_title.tooltip_text = "재활용 기준: %s" % Logic.distance_text(line)
 	for id in tree_buttons:
 		tree_buttons[id][0].tooltip_text = Logic.UPGRADES[id][0]
 	tree_lines.links = []
@@ -1664,7 +1874,7 @@ func refresh_tree() -> void:
 		var border := Color("5a6490")
 		if maxed:
 			border = Color("ffd040")
-		elif open and money >= Logic.cost(id, lv):
+		elif open and money >= up_cost(id):
 			border = Color("7cf07c")
 		elif open:
 			border = Color("a0b0f0")
@@ -1690,7 +1900,7 @@ func refresh_tree() -> void:
 		buy_button.text = "MAX"
 		buy_button.disabled = true
 	else:
-		var c := Logic.cost(selected, lv)
+		var c := up_cost(selected)
 		text += "%s → %s   (₩%d)" % [Logic.describe(selected, lv), Logic.describe(selected, lv + 1), c]
 		buy_button.text = "구매  ₩%d" % c if money >= c else "₩%d 부족" % (c - money)
 		buy_button.disabled = money < c
@@ -1745,10 +1955,10 @@ func _unhandled_input(e: InputEvent) -> void:
 func aim_velocity() -> Vector2:
 	var v := drag_to - drag_from
 	if v.length() < 12.0:
-		return last_aim * Logic.value("power", levels.power)
+		return last_aim * launch_speed()
 	var pull := clampf(v.length() / MAX_PULL, 0.0, 1.0)
 	var angle := clampf(v.angle(), deg_to_rad(-85), 0.0)
-	return Vector2.from_angle(angle) * Logic.value("power", levels.power) * pull
+	return Vector2.from_angle(angle) * launch_speed() * pull
 
 
 func launch() -> void:
@@ -1760,7 +1970,7 @@ func launch() -> void:
 		d.visible = false
 	if vel.length() < 20.0:
 		return
-	last_aim = vel / Logic.value("power", levels.power)
+	last_aim = vel / launch_speed()
 	var n := int(Logic.value("sixpack", levels.sixpack))
 	var rng := RandomNumberGenerator.new()
 	for i in n:
@@ -1776,7 +1986,9 @@ func launch() -> void:
 		c.node.position = cap_pos3(c)
 		caps.append(c)
 	play("flick", 0.0, randf_range(0.95, 1.08))
-	fizz_max = int(Logic.value("fizz", levels.fizz))
+	fizz_max = fizz_cap()
+	run_lv = levels.duplicate()
+	run_lv.perk_perfect = int(perks.get("p_perfect", 0))
 	fizz_left = fizz_max
 	last_zone = 0
 	portal_crossed = false
@@ -1909,13 +2121,22 @@ func _physics_process(dt: float) -> void:
 			for i in 3:  # foam blasting out the back, left behind as a jet trail
 				var spread := Vector3(randf_range(-0.5, 0.5), randf_range(-0.5, 0.5), randf_range(-0.5, 0.5))
 				spawn_effect("jet", cap_pos3(c) - dir * 0.25, cv * 0.15 - dir * randf_range(2.5, 5.0) + spread)
-		var ev := Logic.step(c, dt, levels)
+		var ev := Logic.step(c, dt, run_lv)
 		var p := cap_pos3(c)
 		var lift: float = Logic.ground_y(c.pos.x) - c.pos.y
 		for k in Logic.pickups_in(m_before, Logic.meters(c.pos.x)):
 			if not collected.has(k[0]) and absf(lift - k[1]) < Logic.PICKUP_RADIUS:
 				_collect(k[0], p)
 		match ev:
+			"perfect":
+				play(["land_a", "land_b", "land_c"].pick_random(), 0.0, 1.25 + 0.03 * mini(c.combo, 10))
+				if c.combo >= 2:
+					play("coin", -8.0 + mini(c.combo, 8), 1.0 + 0.04 * mini(c.combo, 12))
+				spawn_effect("ring", Vector3(p.x, p.y - 0.03, p.z))
+				for i in 8:
+					spawn_effect("spark", p, Vector3(randf_range(-1.5, 1.5), randf_range(0.5, 2.5), randf_range(-0.6, 0.6)))
+				if c == lead_cap():
+					spawn_effect("text", p + Vector3(0, 0.45, 0.2), Vector3.ZERO, "퍼펙트!" if c.combo < 2 else "퍼펙트 x%d" % c.combo)
 			"land":
 				var now := Time.get_ticks_msec()
 				if now - last_land_sfx > 45:  # six caps landing together shouldn't stack into noise
@@ -1940,7 +2161,15 @@ func _physics_process(dt: float) -> void:
 		finish()
 
 
+func toggle_fast() -> void:
+	if rebirths < Logic.FAST_FORWARD_AT:
+		return
+	fast = not fast
+	save_game()
+
+
 func _process(dt: float) -> void:
+	Engine.time_scale = 2.0 if fast and state == FLY and rebirths >= Logic.FAST_FORWARD_AT and not get_tree().paused else 1.0
 	var target := cam_target()
 	var ease := 1.0 - exp(-6.0 * dt)
 	var glided := cam.position.lerp(target, ease)
@@ -2093,7 +2322,7 @@ func _update_aim() -> void:
 		aim_line.queue_redraw()
 		return
 	var v := aim_velocity()
-	speed_gauge.value = v.length() / Logic.value("power", levels.power)
+	speed_gauge.value = v.length() / launch_speed()
 	aim_line.a = drag_from
 	aim_line.b = drag_to
 	aim_line.pct = speed_gauge.value
@@ -2128,7 +2357,7 @@ func finish() -> void:
 	var blocked := false
 	for c in caps:
 		var m := Logic.meters(c.pos.x)
-		earned += Logic.money(m, levels.deposit, c.bounces.size(), levels.collector)
+		earned += int(Logic.money(m, levels.deposit, c.bounces.size(), levels.collector) * Logic.combo_mult(c.best_combo) * perk("p_money"))
 		far = maxf(far, m)
 		blocked = blocked or c.blocked
 	money += earned
@@ -2137,6 +2366,9 @@ func finish() -> void:
 		shards += 2
 		play("record")
 	best = maxf(best, far)
+	var line_was := cycle_best >= Logic.rebirth_line(rebirths)
+	cycle_best = maxf(cycle_best, far)
+	var line_now := cycle_best >= Logic.rebirth_line(rebirths)
 	save_game()
 	state = RESULT
 	tip.text = ""
@@ -2145,9 +2377,11 @@ func finish() -> void:
 	result_label.text = line
 	var affordable := 0
 	for id in Logic.UPGRADES:
-		if Logic.unlocked(id, levels) and levels[id] < Logic.UPGRADES[id][1] and money >= Logic.cost(id, levels[id]):
+		if Logic.unlocked(id, levels) and levels[id] < Logic.UPGRADES[id][1] and money >= up_cost(id):
 			affordable += 1
-	if blocked and levels.portal_key == 0:
+	if line_now and not line_was:
+		result_note.text = "♻ 재활용 가능! 업그레이드 화면 오른쪽 위에서 할 수 있어요."
+	elif blocked and levels.portal_key == 0:
 		result_note.text = "포탈이 닫혀 있어요. 업그레이드에서 「차원 열쇠」를 찾아보세요."
 	elif record:
 		result_note.text = "★ 최고 기록! 황금 조각 +2" + ("  ·  업그레이드 %d개 가능" % affordable if affordable > 0 else "")
@@ -2160,8 +2394,11 @@ func finish() -> void:
 
 func update_hud() -> void:
 	var flying := state == FLY and not caps.is_empty()
-	for l in [dist_label, mult_label, bounce_label, speed_gauge, fizz_gauge, tip, pause_btn]:
+	for l in [dist_label, mult_label, bounce_label, speed_gauge, fizz_gauge, tip, pause_btn, combo_label]:
 		l.visible = state != RESULT and not title_screen.visible
+	fast_btn.visible = pause_btn.visible and rebirths >= Logic.FAST_FORWARD_AT
+	fast_btn.text = "2배속" if fast else "1배속"
+	combo_label.text = ""
 	tip.visible = tip.visible and tip.text != ""
 	if flying:
 		var lead := lead_cap()
@@ -2169,12 +2406,16 @@ func update_hud() -> void:
 		var zi := Logic.zone_index(m)
 		var z: Array = Logic.ZONES[zi]
 		dist_label.text = Logic.distance_text(m)
+		if lead.combo >= 1:
+			combo_label.text = "퍼펙트 x%d  ·  보증금 x%.2f" % [lead.combo, Logic.combo_mult(lead.combo)]
+		elif lead.best_combo >= 2:
+			combo_label.text = "최고 콤보 x%d" % lead.best_combo
 		mult_label.text = "%s · 보증금 x%d" % [z[1], z[3]]
 		var lines := []
 		for b in lead.bounces.slice(-8):
 			lines.append("· " + Logic.distance_text(b))
 		bounce_label.text = "\n".join(lines)
-		speed_gauge.value = lead.vel.length() / (Logic.value("power", levels.power) * 1.6)
+		speed_gauge.value = lead.vel.length() / (launch_speed() * 1.6)
 		if m >= Logic.PORTAL_M and not portal_crossed:
 			portal_crossed = true
 			play("portal", 2.0)
@@ -2195,14 +2436,14 @@ func update_hud() -> void:
 		mult_label.text = "최고 기록 " + Logic.distance_text(best)
 		bounce_label.text = ""
 	fizz_gauge.segments = maxi(fizz_max, 1)
-	fizz_gauge.value = fizz_left if state == FLY else float(int(Logic.value("fizz", levels.fizz)))
-	fizz_gauge.visible = fizz_gauge.visible and Logic.value("fizz", levels.fizz) > 0
+	fizz_gauge.value = fizz_left if state == FLY else float(fizz_cap())
+	fizz_gauge.visible = fizz_gauge.visible and fizz_cap() > 0
 	speed_gauge.queue_redraw()
 	fizz_gauge.queue_redraw()
 
 
 func buy(id: String) -> void:
-	var c := Logic.cost(id, levels[id])
+	var c := up_cost(id)
 	if money < c or levels[id] >= Logic.UPGRADES[id][1] or not Logic.unlocked(id, levels):
 		play("tap", -4.0, 0.6)
 		return
@@ -2216,7 +2457,7 @@ func buy(id: String) -> void:
 func save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count}))
+		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count, "rebirths": rebirths, "rp": rp, "perks": perks, "cycle_best": cycle_best, "fast": fast}))
 
 
 func load_game() -> void:
@@ -2231,6 +2472,14 @@ func load_game() -> void:
 	zones_seen = clampi(int(d.get("zones_seen", 0)), 0, Logic.ZONES.size() - 1)
 	muted = bool(d.get("muted", false))
 	pity_count = clampi(int(d.get("pity", 0)), 0, Logic.PITY)
+	rebirths = maxi(0, int(d.get("rebirths", 0)))
+	rp = maxi(0, int(d.get("rp", 0)))
+	cycle_best = float(d.get("cycle_best", best))
+	fast = bool(d.get("fast", false))
+	var pk = d.get("perks", {})
+	if pk is Dictionary:
+		for id in Logic.PERKS:
+			perks[id] = clampi(int(pk.get(id, 0)), 0, Logic.PERKS[id][1])
 	var ow = d.get("owned", [0])
 	if ow is Array:
 		owned = []

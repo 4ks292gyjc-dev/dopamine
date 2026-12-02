@@ -102,6 +102,8 @@ static func distance_text(u: float) -> String:
 		var cm := maxf(u, 0.0) * UNIT_CM
 		return "%.1f cm" % cm if cm < 100.0 else "%.2f m" % (cm / 100.0)
 	var km := (u - PORTAL_M) * SPACE_UNIT_KM + PORTAL_M * UNIT_CM / 100000.0
+	if km < 1.0:  # right at the portal it is still the Earth-side 75 m
+		return "%.2f m" % (km * 1000.0)
 	return "%s km" % grouped(int(round(km)))
 
 
@@ -235,8 +237,53 @@ static func draw_skin(roll_rarity: float, roll_pick: float, min_rarity := 0) -> 
 	return pool[mini(int(roll_pick * pool.size()), pool.size() - 1)]
 
 
+# Rebirth (재활용): reach the line for this rebirth in the current cycle to reset upgrades and
+# money for points that buy permanent perks. Lines walk down the course, then keep growing.
+const REBIRTH_LINES := [800.0, PORTAL_M, 2400.0, 3100.0, 3700.0, 4200.0]
+const FAST_FORWARD_AT := 3  # rebirths needed for the 2x speed toggle
+
+
+static func rebirth_line(n: int) -> float:
+	if n < REBIRTH_LINES.size():
+		return REBIRTH_LINES[n]
+	return REBIRTH_LINES[-1] + 300.0 * (n - REBIRTH_LINES.size() + 1)
+
+
+static func rebirth_points(n: int, cycle_best: float) -> int:
+	var line := rebirth_line(n)
+	if cycle_best < line:
+		return 0
+	return 3 + 2 * n + int((cycle_best - line) / 150.0)
+
+
+# id: [name, max level, base cost in points, description]
+const PERKS := {
+	"p_money": ["영구 보증금", 20, 1, "보증금 +25%"],
+	"p_start": ["시작 자금", 8, 2, "시작 보증금"],
+	"p_power": ["영구 근력", 10, 2, "속도 +5%"],
+	"p_fizz": ["탄산 비축", 3, 4, "탄산 분사 +1회"],
+	"p_cheap": ["알뜰 쇼핑", 8, 3, "비용 -5%"],
+	"p_perfect": ["물수제비 감각", 5, 3, "퍼펙트 범위 +12%"],
+}
+
+
+static func perk_cost(id: String, lv: int) -> int:
+	return PERKS[id][2] * (lv + 1)
+
+
+static func perk_value(id: String, lv: int) -> float:
+	match id:
+		"p_money": return 1.0 + 0.25 * lv
+		"p_start": return 0.0 if lv == 0 else 100.0 * pow(4.0, lv - 1)
+		"p_power": return 1.0 + 0.05 * lv
+		"p_fizz": return float(lv)
+		"p_cheap": return 1.0 - 0.05 * lv
+		"p_perfect": return float(lv)
+	return 0.0
+
+
 static func new_cap(vel: Vector2) -> Dictionary:
-	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": [], "hit": {}, "blocked": false}
+	return {"pos": Vector2(START_X, ground_y(START_X)), "vel": vel, "state": "fly", "flipped": false, "bounces": [], "hit": {}, "blocked": false, "combo": 0, "best_combo": 0}
 
 
 # Advances one cap. Returns "land", "hit" (obstacle), "portal" (bounced off a closed portal) or "".
@@ -259,9 +306,16 @@ static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 		var g := ground_y(cap.pos.x)
 		if cap.pos.y >= g and cap.vel.y > 0.0:
 			cap.pos.y = g
-			land(cap, value("landing", lv.landing), value("bounce", lv.bounce), value("spin", lv.spin))
+			var perfect := is_perfect(cap, lv.get("perk_perfect", 0))
+			land(cap, value("landing", lv.landing), value("bounce", lv.bounce), maxf(value("spin", lv.spin), PERFECT_KEEP) if perfect else value("spin", lv.spin))
 			cap.bounces.append(meters(cap.pos.x))
-			event = "land"
+			if perfect and cap.state != "stop":
+				cap.combo += 1
+				cap.best_combo = maxi(cap.best_combo, cap.combo)
+				event = "perfect"
+			else:
+				cap.combo = 0
+				event = "land"
 	else:
 		var decel: float = zone[2] * value("slick", lv.slick) * GRAVITY * zone[5] + DRAG * zone[6] * value("air", lv.air) * cap.vel.x * cap.vel.x
 		cap.vel.x = maxf(0.0, cap.vel.x - decel * dt)
@@ -283,11 +337,28 @@ static func step(cap: Dictionary, dt: float, lv: Dictionary) -> String:
 	for o in obstacles_in(m0, m1):
 		if not cap.hit.has(o[0]) and height < o[2] and m1 >= o[0]:
 			cap.hit[o[0]] = true
+			cap.combo = 0
 			cap.vel.x *= value("armor", lv.armor)
 			cap.vel.y = minf(cap.vel.y, -40.0 - cap.vel.x * 0.15)  # knocked up a little
 			cap.state = "fly"
 			event = "hit"
 	return event
+
+
+# Perfect bounce: a shallow, fast touchdown, like a well-skipped stone. Each one in a row
+# raises that cap's deposit multiplier; a steep landing or an obstacle ends the streak.
+const PERFECT_RATIO := 0.35  # max vy/vx
+const PERFECT_KEEP := 0.95
+const COMBO_STEP := 0.05
+const COMBO_MAX := 20
+
+
+static func is_perfect(cap: Dictionary, perk_lv := 0) -> bool:
+	return cap.vel.x > 40.0 and cap.vel.y / cap.vel.x <= PERFECT_RATIO * (1.0 + 0.12 * perk_lv)
+
+
+static func combo_mult(combo: int) -> float:
+	return 1.0 + COMBO_STEP * mini(combo, COMBO_MAX)
 
 
 static func land(cap: Dictionary, steep: float, rest: float, keep := 0.9) -> void:
