@@ -120,6 +120,9 @@ var ui := CanvasLayer.new()
 var bg_layer := CanvasLayer.new()
 var safe_controls: Array = []  # kept clear of notches / rounded corners on phones
 var aim_line: AimLine
+var aim_cap: Node3D  # the cap waiting at the launch spot, pulled back like a slingshot stone
+var aim_marker: Label3D
+var sling: Node3D  # Y-shaped wooden fork at the launch spot
 var title_screen := Control.new()
 var pause_screen := Control.new()
 var reset_button := Button.new()
@@ -214,22 +217,23 @@ class TreeLines extends Control:
 			draw_line(l[0], l[1], Color("f0c860") if l[2] else Color(1, 1, 1, 0.2), 2.0)
 
 
-# Shows the pull while aiming: where the finger went down, how far it is pulled, where the cap goes.
+# Slingshot band from the fork to the cap; while pulling, also power and launch direction.
 class AimLine extends Control:
 	var a := Vector2.ZERO
 	var b := Vector2.ZERO
+	var prong_l := Vector2.ZERO
+	var prong_r := Vector2.ZERO
 	var pct := 0.0
 	var dir := Vector2.ZERO
+	var band_on := false
 
 	func _draw() -> void:
+		if band_on:
+			var band := Color("c8643c")
+			draw_line(prong_l, b, band, 3.0)
+			draw_line(prong_r, b, band.darkened(0.25), 3.0)
 		if pct <= 0.0:
 			return
-		var n := int(a.distance_to(b) / 6.0)
-		for i in n:  # dashed pull line
-			if i % 2 == 0:
-				draw_line(a.lerp(b, float(i) / n), a.lerp(b, float(i + 1) / n), Color(1, 1, 1, 0.7), 2.0)
-		draw_arc(a, 8.0, 0.0, TAU, 16, Color.WHITE, 2.0)
-		draw_circle(b, 5.0, Color(1, 1, 1, 0.9))
 		var tip_pt := a + dir * (24.0 + 40.0 * pct)
 		var col := Color("7cf07c").lerp(Color("ff6a4a"), pct)
 		draw_line(a, tip_pt, col, 3.0)
@@ -2012,8 +2016,45 @@ func refresh_tree() -> void:
 
 # ---------- flow ----------
 
+func aim_base() -> Vector3:
+	return Vector3(Logic.START_X * S, (Logic.GROUND_Y - Logic.ground_y(Logic.START_X)) * S + 0.05, lerpf(LANE_BACK + 0.25, FRONT - 0.2, 0.5))
+
+
+func _build_sling() -> void:
+	sling = Node3D.new()
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color("7a4a26")
+	for part in [[Vector3(0, 0.17, 0), Vector3(0.07, 0.34, 0.07), 0.0],
+			[Vector3(-0.09, 0.42, 0), Vector3(0.06, 0.24, 0.06), 0.45],
+			[Vector3(0.09, 0.42, 0), Vector3(0.06, 0.24, 0.06), -0.45]]:
+		var m := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = part[1]
+		m.mesh = box
+		m.material_override = wood
+		m.position = part[0]
+		m.rotation.z = part[2]
+		sling.add_child(m)
+	add_child(sling)
+
+
+func sling_tip(side: float) -> Vector3:
+	return sling.position + Vector3(0.14 * side, 0.52, 0)
+
+
 func start_aim() -> void:
 	state = AIM
+	if aim_cap:
+		aim_cap.queue_free()
+	aim_cap = make_cap_node()  # rebuilt each time so it wears the current skin
+	aim_cap.position = aim_base()
+	var sh: MeshInstance3D = aim_cap.get_node("Shadow")
+	sh.position = aim_base() + Vector3(0, -0.046, 0)
+	if not aim_marker:
+		aim_marker = label3d(self, "▼", Vector3.ZERO, 24, Color("ffe080"))
+		aim_marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_build_sling()
+	sling.position = aim_base() + Vector3(0, -0.05, -0.35)
 	for c in caps:
 		c.node.queue_free()
 		c.trail.queue_free()
@@ -2031,7 +2072,7 @@ func start_aim() -> void:
 			pickup_nodes[k].visible = true
 	tree_screen.hide()
 	result_panel.hide()
-	tip.text = "던질 방향으로 끌었다 놓기" + ("  ·  탭: 지난 조준 그대로" if last_aim != Vector2.ZERO else "")
+	tip.text = "새총처럼 뒤로 당겼다 놓기" + ("  ·  탭: 지난 조준 그대로" if last_aim != Vector2.ZERO else "")
 	_place_flag()
 	update_hud()
 
@@ -2066,10 +2107,10 @@ func _unhandled_input(e: InputEvent) -> void:
 			use_fizz()
 
 
-# Drag toward where the cap should fly (like flicking it); length is power. A plain tap repeats
-# the last throw.
+# Slingshot: pull back away from where the cap should fly; pull length is power. A plain tap
+# repeats the last throw.
 func aim_velocity() -> Vector2:
-	var v := drag_to - drag_from
+	var v := drag_from - drag_to
 	if v.length() < 12.0:
 		return last_aim * launch_speed()
 	var pull := clampf(v.length() / MAX_PULL, 0.0, 1.0)
@@ -2086,6 +2127,13 @@ func launch() -> void:
 		d.visible = false
 	if vel.length() < 20.0:
 		return
+	aim_cap.visible = false
+	aim_marker.visible = false
+	aim_line.band_on = false
+	var twang := create_tween()  # the fork shivers after letting go
+	twang.tween_property(sling, "rotation:z", 0.12, 0.05)
+	twang.tween_property(sling, "rotation:z", -0.08, 0.07)
+	twang.tween_property(sling, "rotation:z", 0.0, 0.1)
 	last_aim = vel / launch_speed()
 	var n := int(Logic.value("sixpack", levels.sixpack))
 	var rng := RandomNumberGenerator.new()
@@ -2561,9 +2609,20 @@ func _update_aim() -> void:
 	hand.visible = best <= 0.0 and not dragging and not title_screen.visible and not get_tree().paused
 	if hand.visible:
 		var t := fposmod(Time.get_ticks_msec() * 0.0006, 1.0)
-		var from := get_viewport().get_visible_rect().size * 0.5 + Vector2(-60, 40)
-		hand.position = from.lerp(from + Vector2(70, -50), smoothstep(0.15, 0.75, t)) - Vector2(16, 4)
+		var from := cam.unproject_position(aim_base())
+		hand.position = from.lerp(from + Vector2(-70, 50), smoothstep(0.15, 0.75, t)) - Vector2(16, 4)
 		hand.modulate.a = sin(PI * t)
+	var base := aim_base()
+	var pull := clampf((drag_to - drag_from).length() / MAX_PULL, 0.0, 1.0) if dragging else 0.0
+	# the cap slides back along the desk, opposite the real launch direction, never into the floor
+	aim_cap.position = base - Vector3(aim_velocity().normalized().x * pull * 1.8, 0, 0)
+	aim_cap.visible = true
+	aim_marker.visible = not dragging
+	aim_marker.position = base + Vector3(0, 0.95 + 0.08 * sin(Time.get_ticks_msec() * 0.006), 0)
+	aim_line.prong_l = cam.unproject_position(sling_tip(-1.0))
+	aim_line.prong_r = cam.unproject_position(sling_tip(1.0))
+	aim_line.b = cam.unproject_position(aim_cap.position)
+	aim_line.band_on = not title_screen.visible
 	aim_line.pct = 0.0
 	if not dragging:
 		for d in aim_dots:
@@ -2573,8 +2632,7 @@ func _update_aim() -> void:
 		return
 	var v := aim_velocity()
 	speed_gauge.value = v.length() / launch_speed()
-	aim_line.a = drag_from
-	aim_line.b = drag_to
+	aim_line.a = cam.unproject_position(base)
 	aim_line.pct = speed_gauge.value
 	aim_line.dir = v.normalized()
 	aim_line.queue_redraw()
