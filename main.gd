@@ -15,6 +15,7 @@ const SAVE_PATH := "user://save.json"
 const SFX := ["land_a", "land_b", "land_c", "hit", "tap", "flick", "coin", "fizz", "portal", "pop", "record"]
 const S := 0.1  # logic px -> 3D metres
 const MAX_PULL := 80.0
+const HOLD := 0.6  # the fork holds the cap this high above the desk, so the pull can go down too
 const COURSE_M := 20000
 const BACK := -1.6  # shallow track; the painting behind is the scenery
 const FRONT := 1.0
@@ -234,12 +235,12 @@ class AimLine extends Control:
 			draw_line(prong_r, b, band.darkened(0.25), 3.0)
 		if pct <= 0.0:
 			return
-		var tip_pt := a + dir * (24.0 + 40.0 * pct)
+		var tip_pt := a + dir * (30.0 + 60.0 * pct)
 		var col := Color("7cf07c").lerp(Color("ff6a4a"), pct)
 		draw_line(a, tip_pt, col, 3.0)
 		draw_line(tip_pt, tip_pt - dir.rotated(0.5) * 9.0, col, 3.0)
 		draw_line(tip_pt, tip_pt - dir.rotated(-0.5) * 9.0, col, 3.0)
-		draw_string(get_theme_default_font(), a + Vector2(12, -12), "%d%%" % int(round(pct * 100)), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
+		draw_string(get_theme_default_font(), a + Vector2(12, -12), "%d%%  %d°" % [int(round(pct * 100)), int(round(rad_to_deg(-dir.angle())))], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
 
 
 # Keyboard and Android back keep working while the tree is paused.
@@ -2020,13 +2021,17 @@ func aim_base() -> Vector3:
 	return Vector3(Logic.START_X * S, (Logic.GROUND_Y - Logic.ground_y(Logic.START_X)) * S + 0.05, lerpf(LANE_BACK + 0.25, FRONT - 0.2, 0.5))
 
 
+func aim_hold() -> Vector3:
+	return aim_base() + Vector3(0, HOLD, 0)
+
+
 func _build_sling() -> void:
 	sling = Node3D.new()
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color("7a4a26")
-	for part in [[Vector3(0, 0.17, 0), Vector3(0.07, 0.34, 0.07), 0.0],
-			[Vector3(-0.09, 0.42, 0), Vector3(0.06, 0.24, 0.06), 0.45],
-			[Vector3(0.09, 0.42, 0), Vector3(0.06, 0.24, 0.06), -0.45]]:
+	for part in [[Vector3(0, 0.27, 0), Vector3(0.08, 0.54, 0.08), 0.0],
+			[Vector3(-0.1, 0.64, 0), Vector3(0.07, 0.28, 0.07), 0.45],
+			[Vector3(0.1, 0.64, 0), Vector3(0.07, 0.28, 0.07), -0.45]]:
 		var m := MeshInstance3D.new()
 		var box := BoxMesh.new()
 		box.size = part[1]
@@ -2039,7 +2044,7 @@ func _build_sling() -> void:
 
 
 func sling_tip(side: float) -> Vector3:
-	return sling.position + Vector3(0.14 * side, 0.52, 0)
+	return sling.position + Vector3(0.16 * side, 0.76, 0)
 
 
 func start_aim() -> void:
@@ -2047,9 +2052,7 @@ func start_aim() -> void:
 	if aim_cap:
 		aim_cap.queue_free()
 	aim_cap = make_cap_node()  # rebuilt each time so it wears the current skin
-	aim_cap.position = aim_base()
-	var sh: MeshInstance3D = aim_cap.get_node("Shadow")
-	sh.position = aim_base() + Vector3(0, -0.046, 0)
+	aim_cap.position = aim_hold()
 	if not aim_marker:
 		aim_marker = label3d(self, "▼", Vector3.ZERO, 24, Color("ffe080"))
 		aim_marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -2141,6 +2144,7 @@ func launch() -> void:
 		# Each cap is its own body: slightly different angle and speed, its own lane, launched in turn.
 		var v := vel if i == 0 else vel.rotated(rng.randf_range(-0.07, 0.07)) * rng.randf_range(0.88, 1.04)
 		var c := Logic.new_cap(v)
+		c.pos.y -= HOLD / S  # leaves from the fork, not the desk
 		c.lane = lerpf(LANE_BACK + 0.25, FRONT - 0.2, 0.5 if n == 1 else float(i) / (n - 1))
 		c.delay = i * 0.12
 		c.node = make_cap_node()
@@ -2609,16 +2613,20 @@ func _update_aim() -> void:
 	hand.visible = best <= 0.0 and not dragging and not title_screen.visible and not get_tree().paused
 	if hand.visible:
 		var t := fposmod(Time.get_ticks_msec() * 0.0006, 1.0)
-		var from := cam.unproject_position(aim_base())
+		var from := cam.unproject_position(aim_hold())
 		hand.position = from.lerp(from + Vector2(-70, 50), smoothstep(0.15, 0.75, t)) - Vector2(16, 4)
 		hand.modulate.a = sin(PI * t)
-	var base := aim_base()
+	var base := aim_hold()
 	var pull := clampf((drag_to - drag_from).length() / MAX_PULL, 0.0, 1.0) if dragging else 0.0
-	# the cap slides back along the desk, opposite the real launch direction, never into the floor
-	aim_cap.position = base - Vector3(aim_velocity().normalized().x * pull * 1.8, 0, 0)
+	# the cap is drawn back opposite the real launch direction (screen y is down), never into the desk
+	var dir2 := aim_velocity().normalized()
+	aim_cap.position = base + Vector3(-dir2.x, dir2.y, 0) * pull * 1.4
+	aim_cap.position.y = maxf(aim_cap.position.y, aim_base().y)
+	var sh: MeshInstance3D = aim_cap.get_node("Shadow")
+	sh.position = Vector3(aim_cap.position.x, aim_base().y - 0.046, aim_cap.position.z)
 	aim_cap.visible = true
 	aim_marker.visible = not dragging
-	aim_marker.position = base + Vector3(0, 0.95 + 0.08 * sin(Time.get_ticks_msec() * 0.006), 0)
+	aim_marker.position = base + Vector3(0, 0.6 + 0.08 * sin(Time.get_ticks_msec() * 0.006), 0)
 	aim_line.prong_l = cam.unproject_position(sling_tip(-1.0))
 	aim_line.prong_r = cam.unproject_position(sling_tip(1.0))
 	aim_line.b = cam.unproject_position(aim_cap.position)
@@ -2636,7 +2644,7 @@ func _update_aim() -> void:
 	aim_line.pct = speed_gauge.value
 	aim_line.dir = v.normalized()
 	aim_line.queue_redraw()
-	var start := Vector2(Logic.START_X, Logic.ground_y(Logic.START_X))
+	var start := Vector2(Logic.START_X, Logic.ground_y(Logic.START_X) - HOLD / S)
 	for i in aim_dots.size():
 		var t := (i + 1) * 0.05
 		var p := start + v * t + Vector2(0, 0.5 * Logic.GRAVITY * t * t)
