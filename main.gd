@@ -315,6 +315,7 @@ func _ready() -> void:
 	for id in Logic.UPGRADES:
 		levels[id] = 0
 	load_game()
+	hub_post()
 	_build_audio()
 	_build_world()
 	_build_ui()
@@ -2683,6 +2684,8 @@ func finish() -> void:
 		shards += 2
 		play("record")
 	best = maxf(best, far)
+	if record:
+		hub_post()
 	var line_was := cycle_best >= Logic.rebirth_line(rebirths)
 	cycle_best = maxf(cycle_best, far)
 	var line_now := cycle_best >= Logic.rebirth_line(rebirths)
@@ -2784,6 +2787,13 @@ func save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count, "rebirths": rebirths, "rp": rp, "perks": perks, "cycle_best": cycle_best, "throws": throws_total}))
+
+
+# Inside the game hub (an iframe on the hub's own site) the page around us files the best throw on
+# the hub leaderboard under the player's hub login. Value is tenths of a course unit (0.5 cm).
+func hub_post() -> void:
+	if OS.has_feature("web") and best >= 1.0:
+		JavaScriptBridge.eval("window.parent!==window&&window.parent.postMessage({flick:'best',value:%d},'*')" % int(best * 10.0))
 
 
 func load_game() -> void:
