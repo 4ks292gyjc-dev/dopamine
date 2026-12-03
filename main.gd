@@ -315,7 +315,9 @@ func _ready() -> void:
 	for id in Logic.UPGRADES:
 		levels[id] = 0
 	load_game()
+	hub_move()
 	hub_post()
+	hub_listen()
 	_build_audio()
 	_build_world()
 	_build_ui()
@@ -2787,6 +2789,55 @@ func save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify({"money": money, "best": best, "levels": levels, "shards": shards, "owned": owned, "skin": skin, "zones_seen": zones_seen, "muted": muted, "pity": pity_count, "rebirths": rebirths, "rp": rp, "perks": perks, "cycle_best": cycle_best, "throws": throws_total}))
+
+
+const HUB_URL := "https://game-hub-39810a.netlify.app"
+var _hub_cb: JavaScriptObject  # kept alive: the browser calls it for messages from the hub page
+
+
+# One save for everyone: FLICK is always played inside the hub. Opened directly on GitHub Pages
+# (top-level, no ?stay), it hands its save to the hub page in the URL fragment and moves there once;
+# web/head include then redirects straight away on later visits.
+func hub_move() -> void:
+	if not OS.has_feature("web"):
+		return
+	var top = JavaScriptBridge.eval("window.top===window&&location.hostname==='4ks292gyjc-dev.github.io'&&!location.search.includes('stay')", true)
+	if not top:
+		return
+	var text := FileAccess.get_file_as_string(SAVE_PATH) if FileAccess.file_exists(SAVE_PATH) else ""
+	JavaScriptBridge.eval("try{localStorage.setItem('flick-moved','1')}catch(e){};var s=%s;location.replace('%s/flick/'+(s?'#import='+encodeURIComponent(s):''))" % [JSON.stringify(text), HUB_URL], true)
+
+
+# Inside the hub: say we are ready; the hub page answers with a save brought over from GitHub Pages.
+func hub_listen() -> void:
+	if not OS.has_feature("web"):
+		return
+	_hub_cb = JavaScriptBridge.create_callback(_on_hub_message)
+	JavaScriptBridge.get_interface("window").addEventListener("message", _hub_cb)
+	JavaScriptBridge.eval("window.parent!==window&&window.parent.postMessage({flick:'ready'},'%s')" % HUB_URL, true)
+
+
+func _on_hub_message(args: Array) -> void:
+	var e = args[0]
+	if str(e.origin) != HUB_URL or e.data == null or str(e.data.flick) != "import":
+		return
+	var d = JSON.parse_string(str(e.data.save))
+	if d is Dictionary and save_ahead(d):
+		var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		if f:
+			f.store_string(JSON.stringify(d))
+			f.close()
+			get_tree().reload_current_scene()  # rebuild everything from the adopted save
+
+
+# Keep whichever save has gone further: rebirths, then best throw, then throws made.
+func save_ahead(d: Dictionary) -> bool:
+	var theirs := [int(d.get("rebirths", 0)), float(d.get("best", 0.0)), int(d.get("throws", 0))]
+	var mine := [rebirths, best, throws_total]
+	for i in 3:
+		if theirs[i] != mine[i]:
+			return theirs[i] > mine[i]
+	return false
 
 
 # Inside the game hub (an iframe on the hub's own site) the page around us files the best throw on
